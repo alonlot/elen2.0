@@ -4,6 +4,7 @@
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {clearIconCache} from './icons.js';
 import {TicketIndicator} from './indicator.js';
 import {TicketStore, defaultStateDir} from './store.js';
 
@@ -31,6 +32,7 @@ export default class TicketProgressExtension extends Extension {
         this._indicator = null;
         this._seen = null;
         this._settings = null;
+        clearIconCache();
     }
 
     _startStore() {

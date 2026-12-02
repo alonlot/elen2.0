@@ -1,4 +1,4 @@
-// Panel button (progress ring + ticket ID) and the popup with the full progress.
+// Panel button (progress ring, live icon, ticket ID) and the popup with the full progress.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -9,24 +9,23 @@ import St from 'gi://St';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-// Colors as [r, g, b]. They agree with stylesheet.css.
-const COLORS = {
-    done: [0.34, 0.83, 0.47],
-    active: [0.29, 0.62, 1.0],
-    waiting: [1.0, 0.72, 0.25],
-    blocked: [1.0, 0.33, 0.36],
-    failed: [1.0, 0.33, 0.36],
-    pending: [0.55, 0.58, 0.62],
-};
+import {STATUS_HEX} from './icon-data.js';
+import {gicon, icon, pulse, spin, statusIconName, stepIconName, stopAnimation} from './icons.js';
 
-const STEP_GLYPH = {done: '✓', active: '▸', failed: '✕', waiting: '◆', pending: '○'};
-const CRITERION_GLYPH = {done: '✓', partial: '◐', missing: '✕', open: '○'};
 const STATUS_TEXT = {
     active: 'IN PROGRESS',
     waiting: 'WAITING FOR YOU',
     blocked: 'STOPPED, NEEDS YOU',
     done: 'HANDED OVER',
 };
+const CRITERION_ICON = {
+    done: ['status-done', 'done'],
+    partial: ['status-partial', 'waiting'],
+    missing: ['status-failed', 'failed'],
+    open: ['status-pending', 'pending'],
+};
+const LOG_ICON = {info: ['info', 'active'], warn: ['warn', 'waiting'], error: ['status-failed', 'failed']};
+const CHIP_TEXT_HEX = '#10131a';
 const LOG_ROWS = 6;
 
 function str(value) {
@@ -35,6 +34,10 @@ function str(value) {
 
 function int(value) {
     return Number.isInteger(value) ? value : 0;
+}
+
+function rgb(hex) {
+    return [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
 }
 
 function ago(seconds) {
@@ -58,6 +61,14 @@ function steps(ticket) {
     return Array.isArray(ticket?.steps) ? ticket.steps : [];
 }
 
+function stepStatus(step) {
+    return ['done', 'active', 'failed', 'waiting'].includes(step?.status) ? step.status : 'pending';
+}
+
+function attentionKey(ticket) {
+    return ticket?.attention?.since ? `${ticket.id}:${ticket.attention.since}` : '';
+}
+
 // The ticket that needs the human first, then the newest one that is not done.
 export function pickTicket(tickets, wantedId) {
     if (!tickets.length)
@@ -69,6 +80,21 @@ export function pickTicket(tickets, wantedId) {
         tickets.find(t => t.status === 'waiting') ??
         tickets.find(t => t.status !== 'done') ??
         tickets[0];
+}
+
+// The icon that tells what the ticket does now.
+function liveIcon(ticket) {
+    if (!ticket)
+        return ['ticket', 'muted'];
+    const status = statusOf(ticket);
+    if (status === 'blocked')
+        return ['status-blocked', 'blocked'];
+    if (status === 'waiting')
+        return ['status-waiting', 'waiting'];
+    if (status === 'done')
+        return ['flag', 'done'];
+    const current = steps(ticket).find(s => s.n === ticket.current_step);
+    return current ? [stepIconName(current.n), stepStatus(current) === 'failed' ? 'failed' : 'active'] : ['ticket', 'active'];
 }
 
 function label(text, styleClass, wrap = false) {
@@ -83,6 +109,13 @@ function label(text, styleClass, wrap = false) {
     return l;
 }
 
+function row(styleClass, ...children) {
+    const box = new St.BoxLayout({style_class: styleClass, x_expand: true});
+    for (const child of children)
+        box.add_child(child);
+    return box;
+}
+
 function openUrl(url) {
     // Only web links. The state file is written by an agent: do not open file:// or others.
     if (!/^https?:\/\//.test(url))
@@ -94,18 +127,16 @@ function openUrl(url) {
     }
 }
 
-// Small ring in the panel: one segment per step, the center shows the ticket status.
+// Small ring in the panel: one segment per step.
 const Ring = GObject.registerClass(
 class Ring extends St.DrawingArea {
     _init(size) {
         super._init({width: size, height: size, style_class: 'tp-ring', y_align: Clutter.ActorAlign.CENTER});
         this._steps = [];
-        this._status = 'pending';
     }
 
-    update(stepList, status) {
-        this._steps = stepList.map(s => str(s.status));
-        this._status = status;
+    update(stepList) {
+        this._steps = stepList.map(stepStatus);
         this.queue_repaint();
     }
 
@@ -115,20 +146,16 @@ class Ring extends St.DrawingArea {
         const cx = w / 2, cy = h / 2;
         const r = Math.min(w, h) / 2 - 0.5;
         const n = Math.max(1, this._steps.length);
-        const gap = n > 1 ? 0.12 : 0;
-        cr.setLineWidth(Math.max(2.5, r * 0.36));
+        const gap = n > 1 ? 0.14 : 0;
+        cr.setLineWidth(Math.max(2.5, r * 0.3));
         for (let i = 0; i < n; i++) {
             const state = this._steps[i] ?? 'pending';
-            const [red, green, blue] = COLORS[state] ?? COLORS.pending;
-            cr.setSourceRGBA(red, green, blue, state === 'pending' ? 0.4 : 1);
+            const [red, green, blue] = rgb(STATUS_HEX[state]);
+            cr.setSourceRGBA(red, green, blue, state === 'pending' ? 0.35 : 1);
             const start = -Math.PI / 2 + (i * 2 * Math.PI) / n + gap / 2;
-            cr.arc(cx, cy, r * 0.8, start, start + (2 * Math.PI) / n - gap);
+            cr.arc(cx, cy, r * 0.84, start, start + (2 * Math.PI) / n - gap);
             cr.stroke();
         }
-        const [red, green, blue] = COLORS[this._status] ?? COLORS.active;
-        cr.setSourceRGBA(red, green, blue, 1);
-        cr.arc(cx, cy, r * 0.34, 0, 2 * Math.PI);
-        cr.fill();
         cr.$dispose();
     }
 });
@@ -141,10 +168,21 @@ class TicketIndicator extends PanelMenu.Button {
         this._actions = actions;
         this._tickets = [];
         this._selectedId = null;
+        this._ackKey = '';
+        this._pulsing = false;
+        this._animated = [];
+
+        // The live icon sits in the middle of the ring.
+        const ringBox = this._ringBox = new St.Widget({layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER});
+        this._ring = new Ring(24);
+        ringBox.add_child(this._ring);
+        this._liveIcon = icon('ticket', 'muted', 12, 'tp-live-icon');
+        this._liveIcon.x_align = Clutter.ActorAlign.CENTER;
+        this._liveIcon.y_align = Clutter.ActorAlign.CENTER;
+        ringBox.add_child(this._liveIcon);
 
         const box = new St.BoxLayout({style_class: 'tp-panel-box'});
-        this._ring = new Ring(20);
-        box.add_child(this._ring);
+        box.add_child(ringBox);
         this._panelLabel = new St.Label({text: '', style_class: 'tp-panel-label', y_align: Clutter.ActorAlign.CENTER});
         box.add_child(this._panelLabel);
         this.add_child(box);
@@ -164,8 +202,14 @@ class TicketIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(item);
 
         this.menu.connect('open-state-changed', (_m, open) => {
-            if (open)
+            if (open) {
+                // Opening the popup is the "I saw it": stop the pulse.
+                this._ackKey = attentionKey(pickTicket(this._tickets, null));
+                this._syncPanel();
                 this._rebuild();
+            } else {
+                this._stopAnimations();
+            }
         });
         this._settingsId = settings.connect('changed::hide-when-empty', () => this._syncVisible());
         this._update();
@@ -182,18 +226,26 @@ class TicketIndicator extends PanelMenu.Button {
 
     _update() {
         this._syncVisible();
-        const ticket = pickTicket(this._tickets, this._selectedId);
+        this._syncPanel();
+        if (this.menu.isOpen)
+            this._rebuild();
+    }
+
+    _syncPanel() {
         // The panel always shows the ticket that needs attention, not the selected one.
         const shown = pickTicket(this._tickets, null);
+        const [name, color] = liveIcon(shown);
+        this._liveIcon.gicon = gicon(name, color);
+
+        let status = 'none';
         if (!shown) {
-            this._ring.update([], 'pending');
+            this._ring.update([]);
             this._panelLabel.text = 'No ticket';
-            this._setPanelStatus('none');
         } else {
             const list = steps(shown);
             const done = list.filter(s => s.status === 'done').length;
-            const status = statusOf(shown);
-            this._ring.update(list, status);
+            status = statusOf(shown);
+            this._ring.update(list);
             let text = `${str(shown.id)}  ${done}/${list.length}`;
             if (status === 'waiting')
                 text = `${str(shown.id)}  needs approval`;
@@ -203,25 +255,48 @@ class TicketIndicator extends PanelMenu.Button {
             if (others > 0)
                 text += `  +${others}`;
             this._panelLabel.text = text;
-            this._setPanelStatus(status);
         }
-        if (this.menu.isOpen)
-            this._rebuild(ticket);
-    }
-
-    _setPanelStatus(status) {
         for (const s of ['none', 'active', 'waiting', 'blocked', 'done'])
             this._panelLabel.remove_style_class_name(s);
         this._panelLabel.add_style_class_name(status);
+
+        const key = attentionKey(shown);
+        const wantPulse = !!key && key !== this._ackKey;
+        if (wantPulse && !this._pulsing)
+            pulse(this._ringBox);
+        else if (!wantPulse && this._pulsing)
+            stopAnimation(this._ringBox);
+        this._pulsing = wantPulse;
     }
 
-    _rebuild(ticket = pickTicket(this._tickets, this._selectedId)) {
+    _animate(actor, how) {
+        how(actor);
+        this._animated.push(actor);
+        return actor;
+    }
+
+    _stopAnimations() {
+        for (const actor of this._animated)
+            stopAnimation(actor);
+        this._animated = [];
+    }
+
+    _rebuild() {
+        const ticket = pickTicket(this._tickets, this._selectedId);
+        this._stopAnimations();
         this._content.destroy_all_children();
         if (!ticket) {
-            this._content.add_child(label('No ticket yet.', 'tp-empty-title'));
-            this._content.add_child(label(
-                'Claude shows a ticket here when it calls the ticket_start tool of the ' +
-                'ticket-progress MCP server.', 'tp-dim', true));
+            const empty = new St.BoxLayout({vertical: true, style_class: 'tp-empty', x_expand: true});
+            const big = icon('ticket', 'muted', 48, 'tp-empty-icon');
+            big.x_align = Clutter.ActorAlign.CENTER;
+            empty.add_child(big);
+            const title = label('No ticket yet', 'tp-empty-title');
+            title.x_align = Clutter.ActorAlign.CENTER;
+            empty.add_child(title);
+            const hint = label('Claude shows a ticket here when it calls ticket_start ' +
+                'of the ticket-progress MCP server.', 'tp-dim tp-center', true);
+            empty.add_child(hint);
+            this._content.add_child(empty);
             return;
         }
         if (this._tickets.length > 1)
@@ -230,7 +305,7 @@ class TicketIndicator extends PanelMenu.Button {
         if (ticket.attention?.message)
             this._content.add_child(this._buildAttention(ticket.attention));
         if (ticket.status === 'done' && ticket.summary)
-            this._content.add_child(this._buildBanner('done', 'HANDED OVER', ticket.summary));
+            this._content.add_child(this._buildBanner('done', 'flag', 'HANDED OVER', ticket.summary));
         this._content.add_child(this._buildSteps(ticket));
         this._content.add_child(this._buildLoops(ticket));
         if (Array.isArray(ticket.criteria) && ticket.criteria.length)
@@ -243,10 +318,12 @@ class TicketIndicator extends PanelMenu.Button {
     _buildTabs(selected) {
         const bar = new St.BoxLayout({style_class: 'tp-tabs', x_expand: true});
         for (const t of this._tickets) {
+            const status = statusOf(t);
+            const [name, color] = liveIcon(t);
             const button = new St.Button({
-                style_class: `tp-tab ${statusOf(t)}${t.id === selected.id ? ' selected' : ''}`,
-                label: str(t.id),
+                style_class: `tp-tab ${status}${t.id === selected.id ? ' selected' : ''}`,
                 can_focus: true,
+                child: row('tp-tab-box', icon(name, color, 14), label(t.id, 'tp-tab-label')),
             });
             button.connect('clicked', () => {
                 this._selectedId = t.id;
@@ -259,30 +336,39 @@ class TicketIndicator extends PanelMenu.Button {
 
     _buildHeader(ticket) {
         const box = new St.BoxLayout({vertical: true, style_class: 'tp-header'});
-        const top = new St.BoxLayout({x_expand: true});
-        top.add_child(label(ticket.id, 'tp-ticket-id'));
-        top.add_child(new St.Widget({x_expand: true}));
         const status = statusOf(ticket);
-        top.add_child(label(STATUS_TEXT[status], `tp-chip ${status}`));
+        const chip = row(`tp-chip ${status}`, icon(statusIconName(status), CHIP_TEXT_HEX, 12),
+            label(STATUS_TEXT[status], 'tp-chip-label'));
+        chip.x_expand = false;
+        chip.y_align = Clutter.ActorAlign.CENTER;
+        const top = row('tp-header-top', label(ticket.id, 'tp-ticket-id'), new St.Widget({x_expand: true}), chip);
         box.add_child(top);
         if (ticket.title)
             box.add_child(label(ticket.title, 'tp-title', true));
         if (ticket.branch)
-            box.add_child(label(`branch  ${ticket.branch}`, 'tp-branch'));
+            box.add_child(row('tp-branch-row', icon('branch', 'muted', 14), label(ticket.branch, 'tp-branch')));
 
-        const links = [['Jira', ticket.jira_url], ['Merge request', ticket.mr_url], ['Pipeline', ticket.pipeline_url]]
-            .filter(([, url]) => /^https?:\/\//.test(str(url)));
+        const links = [
+            ['Jira', 'ticket', ticket.jira_url],
+            ['Merge request', 'merge', ticket.mr_url],
+            ['Pipeline', 'pipeline', ticket.pipeline_url],
+        ].filter(([, , url]) => /^https?:\/\//.test(str(url)));
         if (links.length) {
-            const row = new St.BoxLayout({style_class: 'tp-links'});
-            for (const [name, url] of links) {
-                const button = new St.Button({style_class: 'tp-link', label: `${name} ↗`, can_focus: true});
+            const bar = new St.BoxLayout({style_class: 'tp-links'});
+            for (const [name, iconName, url] of links) {
+                const button = new St.Button({
+                    style_class: 'tp-link',
+                    can_focus: true,
+                    child: row('tp-link-box', icon(iconName, 'white', 14), label(name, 'tp-link-label'),
+                        icon('external', 'muted', 10)),
+                });
                 button.connect('clicked', () => {
                     this.menu.close();
                     openUrl(url);
                 });
-                row.add_child(button);
+                bar.add_child(button);
             }
-            box.add_child(row);
+            box.add_child(bar);
         }
         return box;
     }
@@ -290,39 +376,48 @@ class TicketIndicator extends PanelMenu.Button {
     _buildAttention(attention) {
         const blocked = attention.kind === 'blocked';
         return this._buildBanner(blocked ? 'blocked' : 'waiting',
+            blocked ? 'status-blocked' : 'status-waiting',
             blocked ? 'CLAUDE STOPPED AND NEEDS YOU' : 'WAITING FOR YOUR APPROVAL',
             `${str(attention.message)}${attention.since ? `\n${ago(attention.since)}` : ''}`);
     }
 
-    _buildBanner(kind, title, text) {
-        const box = new St.BoxLayout({vertical: true, style_class: `tp-banner ${kind}`});
-        box.add_child(label(title, 'tp-banner-title'));
-        box.add_child(label(text, 'tp-banner-text', true));
-        return box;
+    _buildBanner(kind, iconName, title, text) {
+        const texts = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'tp-banner-texts'});
+        texts.add_child(label(title, 'tp-banner-title'));
+        texts.add_child(label(text, 'tp-banner-text', true));
+        const big = icon(iconName, kind, 30, 'tp-banner-icon');
+        big.y_align = Clutter.ActorAlign.START;
+        if (kind !== 'done')
+            this._animate(big, pulse);
+        return row(`tp-banner ${kind}`, big, texts);
     }
 
-    _section(title) {
+    _section(title, iconName) {
         const box = new St.BoxLayout({vertical: true, style_class: 'tp-section'});
-        box.add_child(label(title, 'tp-section-title'));
+        box.add_child(row('tp-section-head', icon(iconName, 'muted', 14), label(title, 'tp-section-title')));
         return box;
     }
 
     _buildSteps(ticket) {
-        const box = this._section('STEPS');
+        const box = this._section('STEPS', 'steps');
         for (const step of steps(ticket)) {
-            const status = STEP_GLYPH[step.status] ? step.status : 'pending';
-            const row = new St.BoxLayout({style_class: `tp-step ${status}`, x_expand: true});
-            row.add_child(label(STEP_GLYPH[status], `tp-glyph ${status}`));
-            row.add_child(label(`${int(step.n)}. ${str(step.name)}`, 'tp-step-name'));
+            const status = stepStatus(step);
+            const line = row(`tp-step ${status}`,
+                icon(stepIconName(int(step.n)), status, 18, 'tp-step-icon'),
+                label(`${int(step.n)}. ${str(step.name)}`, 'tp-step-name'));
             if (step.gate)
-                row.add_child(label('HUMAN', 'tp-tag'));
+                line.add_child(label('HUMAN', 'tp-tag'));
             if (int(step.runs) > 1)
-                row.add_child(label(`×${int(step.runs)}`, 'tp-tag runs'));
+                line.add_child(label(`×${int(step.runs)}`, 'tp-tag runs'));
             const note = label(step.note, 'tp-step-note');
             note.x_expand = true;
             note.x_align = Clutter.ActorAlign.END;
-            row.add_child(note);
-            box.add_child(row);
+            line.add_child(note);
+            const badge = icon(statusIconName(status), status, 14, 'tp-badge');
+            if (status === 'active')
+                this._animate(badge, spin);
+            line.add_child(badge);
+            box.add_child(line);
         }
         return box;
     }
@@ -335,28 +430,28 @@ class TicketIndicator extends PanelMenu.Button {
     }
 
     _buildLoops(ticket) {
-        const box = this._section('LOOPS');
+        const box = this._section('LOOPS', 'loops');
         const review = ticket.review ?? {};
         const maxRounds = int(review.max_rounds) || 3;
         const rounds = (Array.isArray(review.rounds) ? review.rounds : [])
             .filter(r => r.pass === review.pass);
         const last = rounds[rounds.length - 1];
-
-        const reviewRow = new St.BoxLayout({style_class: 'tp-loop', x_expand: true});
-        reviewRow.add_child(label('Review', 'tp-loop-name'));
-        reviewRow.add_child(this._dots(rounds.length, maxRounds, i => {
-            const blocking = int(rounds[i].blocking_open);
-            if (!blocking)
+        const roundColor = i => {
+            if (!int(rounds[i].blocking_open))
                 return 'done';
             return i + 1 >= maxRounds ? 'blocked' : 'waiting';
-        }));
+        };
+
         let reviewText = 'not started';
         if (last) {
             reviewText = `${int(review.pass) > 1 ? `pass ${int(review.pass)} · ` : ''}` +
                 `round ${rounds.length}/${maxRounds} · ${int(last.blocking_open)} blocking open`;
         }
-        reviewRow.add_child(label(reviewText, 'tp-loop-text'));
-        box.add_child(reviewRow);
+        box.add_child(row('tp-loop',
+            icon('review', last ? roundColor(rounds.length - 1) : 'pending', 16),
+            label('Review', 'tp-loop-name'),
+            this._dots(rounds.length, maxRounds, roundColor),
+            label(reviewText, 'tp-loop-text')));
 
         if (last) {
             const sum = key => rounds.reduce((n, r) => n + int(r[key]), 0);
@@ -368,67 +463,78 @@ class TicketIndicator extends PanelMenu.Button {
         const ci = ticket.ci ?? {};
         const maxPushes = int(ci.max_fix_pushes) || 3;
         const pushes = int(ci.fix_pushes);
-        const ciRow = new St.BoxLayout({style_class: 'tp-loop', x_expand: true});
-        ciRow.add_child(label('CI fixes', 'tp-loop-name'));
-        ciRow.add_child(this._dots(pushes, maxPushes, i => (i + 1 >= maxPushes ? 'blocked' : 'waiting')));
         const ciStatus = str(ci.status);
-        ciRow.add_child(label(`${pushes}/${maxPushes}${ciStatus ? ` · pipeline ${ciStatus}` : ' · no pipeline yet'}`,
-            `tp-loop-text ${ciStatus}`));
-        box.add_child(ciRow);
+        const ciColor = {passed: 'done', failed: 'failed', running: 'active'}[ciStatus] ?? 'pending';
+        const ciIcon = icon('pipeline', ciColor, 16);
+        if (ciStatus === 'running')
+            this._animate(ciIcon, pulse);
+        box.add_child(row('tp-loop',
+            ciIcon,
+            label('CI fixes', 'tp-loop-name'),
+            this._dots(pushes, maxPushes, i => (i + 1 >= maxPushes ? 'blocked' : 'waiting')),
+            label(`${pushes}/${maxPushes}${ciStatus ? ` · pipeline ${ciStatus}` : ' · no pipeline yet'}`,
+                `tp-loop-text ${ciStatus}`)));
 
-        if (Array.isArray(ci.flaky) && ci.flaky.length)
-            box.add_child(label(`⚠ flaky: ${ci.flaky.map(str).join(', ')}`, 'tp-loop-detail warn', true));
+        if (Array.isArray(ci.flaky) && ci.flaky.length) {
+            box.add_child(row('tp-loop-detail', icon('warn', 'waiting', 12),
+                label(`flaky: ${ci.flaky.map(str).join(', ')}`, 'tp-flaky', true)));
+        }
         return box;
     }
 
     _buildCriteria(criteria) {
         const done = criteria.filter(c => c.status === 'done').length;
-        const box = this._section(`ACCEPTANCE CRITERIA  ${done}/${criteria.length}`);
+        const box = this._section(`ACCEPTANCE CRITERIA  ${done}/${criteria.length}`, 'target');
         for (const c of criteria) {
-            const status = CRITERION_GLYPH[c.status] ? c.status : 'open';
-            const row = new St.BoxLayout({style_class: 'tp-criterion', x_expand: true});
-            row.add_child(label(CRITERION_GLYPH[status], `tp-glyph ${status}`));
+            const [iconName, color] = CRITERION_ICON[c.status] ?? CRITERION_ICON.open;
             const text = new St.BoxLayout({vertical: true, x_expand: true});
             text.add_child(label(`${int(c.n)}. ${str(c.text)}`, 'tp-criterion-text', true));
             if (c.where)
                 text.add_child(label(c.where, 'tp-where'));
-            row.add_child(text);
-            box.add_child(row);
+            const mark = icon(iconName, color, 16);
+            mark.y_align = Clutter.ActorAlign.START;
+            box.add_child(row('tp-criterion', mark, text));
         }
         return box;
     }
 
     _buildLog(log) {
-        const box = this._section('ACTIVITY');
+        const box = this._section('ACTIVITY', 'activity');
         for (const entry of log.slice(-LOG_ROWS).reverse()) {
-            const row = new St.BoxLayout({style_class: 'tp-log-row', x_expand: true});
-            row.add_child(label(ago(entry.at), 'tp-log-time'));
+            const [iconName, color] = LOG_ICON[entry.level] ?? LOG_ICON.info;
+            const mark = icon(iconName, color, 12);
+            mark.y_align = Clutter.ActorAlign.START;
             const text = label(entry.text, `tp-log-text ${str(entry.level)}`, true);
             text.x_expand = true;
-            row.add_child(text);
-            box.add_child(row);
+            const time = label(ago(entry.at), 'tp-log-time');
+            time.y_align = Clutter.ActorAlign.START;
+            box.add_child(row('tp-log-row', mark, time, text));
         }
         return box;
     }
 
     _buildFooter(ticket) {
-        const row = new St.BoxLayout({style_class: 'tp-footer', x_expand: true});
         const started = ticket.created ? GLib.DateTime.new_from_unix_local(Math.floor(ticket.created)) : null;
-        row.add_child(label(
-            `${started ? `started ${started.format('%b %d %H:%M')} · ` : ''}updated ${ago(ticket.updated)}`,
-            'tp-dim'));
-        row.add_child(new St.Widget({x_expand: true}));
-        const remove = new St.Button({style_class: 'tp-remove', label: 'Remove from panel', can_focus: true});
+        const remove = new St.Button({
+            style_class: 'tp-remove',
+            can_focus: true,
+            child: row('tp-remove-box', icon('trash', 'muted', 14), label('Remove from panel', 'tp-remove-label')),
+        });
         remove.connect('clicked', () => {
             if (this._selectedId === ticket.id)
                 this._selectedId = null;
             this._actions.remove(ticket.id);
         });
-        row.add_child(remove);
-        return row;
+        return row('tp-footer',
+            icon('clock', 'muted', 14),
+            label(`${started ? `started ${started.format('%b %d %H:%M')} · ` : ''}updated ${ago(ticket.updated)}`,
+                'tp-dim'),
+            new St.Widget({x_expand: true}),
+            remove);
     }
 
     destroy() {
+        this._stopAnimations();
         if (this._settingsId) {
             this._settings.disconnect(this._settingsId);
             this._settingsId = 0;

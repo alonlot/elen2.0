@@ -1,8 +1,8 @@
-/* Ticket Progress. Green = done, blue = in progress, amber = waiting for you,
-   red = stopped or failed, grey = not started. Same colors as indicator.js. */
+/* Ticket Progress. Icons: icon-data.js. Green = done, blue = in progress, amber = waiting for you,
+   red = stopped or failed, grey = not started. Same colors as STATUS_HEX in icon-data.js. */
 
 /* ---------- panel ---------- */
-.tp-panel-box { spacing: 6px; }
+.tp-panel-box { spacing: 7px; }
 .tp-panel-label { font-weight: bold; font-size: 10pt; }
 .tp-panel-label.none { color: rgba(255, 255, 255, 0.55); font-weight: normal; }
 .tp-panel-label.waiting { color: #ffb840; }
@@ -17,13 +17,16 @@
 .tp-scroll { max-height: 720px; }
 .tp-content { width: 470px; spacing: 12px; padding: 6px 16px 4px 16px; }
 
-.tp-empty-title { font-weight: bold; font-size: 11pt; }
+.tp-empty { spacing: 8px; padding: 18px 8px; }
+.tp-empty-title { font-weight: bold; font-size: 12pt; }
+.tp-center { text-align: center; }
 .tp-dim { color: rgba(255, 255, 255, 0.55); font-size: 9pt; }
 
 /* tabs (more than one ticket) */
 .tp-tabs { spacing: 6px; }
+.tp-tab-box { spacing: 6px; }
 .tp-tab {
-  padding: 3px 10px; border-radius: 99px; font-size: 9pt; font-weight: bold;
+  padding: 4px 11px 4px 8px; border-radius: 99px; font-size: 9pt; font-weight: bold;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background-color: rgba(255, 255, 255, 0.04);
 }
@@ -37,24 +40,26 @@
 .tp-header { spacing: 3px; }
 .tp-ticket-id { font-weight: 800; font-size: 14pt; }
 .tp-title { font-size: 10.5pt; }
+.tp-branch-row { spacing: 6px; }
 .tp-branch { font-family: monospace; font-size: 9pt; color: rgba(255, 255, 255, 0.6); }
-.tp-chip {
-  font-size: 8pt; font-weight: bold; padding: 2px 9px; border-radius: 99px;
-  color: #10131a;
-}
+.tp-chip { spacing: 5px; padding: 3px 10px 3px 7px; border-radius: 99px; }
+.tp-chip-label { font-size: 8pt; font-weight: bold; color: #10131a; }
 .tp-chip.active { background-color: #4a9eff; }
 .tp-chip.waiting { background-color: #ffb840; }
 .tp-chip.blocked { background-color: #ff545c; }
 .tp-chip.done { background-color: #57d478; }
 .tp-links { spacing: 6px; padding-top: 4px; }
+.tp-link-box { spacing: 6px; }
+.tp-link-label { font-size: 9pt; }
 .tp-link {
-  font-size: 9pt; padding: 3px 10px; border-radius: 6px;
+  padding: 4px 10px 4px 8px; border-radius: 6px;
   background-color: rgba(255, 255, 255, 0.08);
 }
 .tp-link:hover, .tp-link:focus { background-color: rgba(255, 255, 255, 0.18); }
 
 /* banners */
-.tp-banner { padding: 8px 12px; border-radius: 8px; spacing: 2px; border-left-width: 4px; }
+.tp-banner { padding: 10px 12px; border-radius: 10px; spacing: 12px; border-left-width: 4px; }
+.tp-banner-texts { spacing: 2px; }
 .tp-banner-title { font-size: 8.5pt; font-weight: bold; }
 .tp-banner-text { font-size: 10pt; }
 .tp-banner.waiting { background-color: rgba(255, 184, 64, 0.14); border-color: #ffb840; }
@@ -66,13 +71,14 @@
 
 /* sections */
 .tp-section { spacing: 3px; }
+.tp-section-head { spacing: 6px; padding-bottom: 2px; }
 .tp-section-title {
   font-size: 8pt; font-weight: bold; color: rgba(255, 255, 255, 0.5);
-  padding-bottom: 2px;
 }
 
 /* steps */
-.tp-step { spacing: 8px; padding: 3px 6px; border-radius: 6px; }
+.tp-step { spacing: 10px; padding: 4px 8px; border-radius: 8px; }
+.tp-step.pending .tp-step-icon { opacity: 160; }
 .tp-step.active { background-color: rgba(74, 158, 255, 0.16); }
 .tp-step.waiting { background-color: rgba(255, 184, 64, 0.14); }
 .tp-step.failed { background-color: rgba(255, 84, 92, 0.14); }
@@ -80,12 +86,6 @@
 .tp-step-name { font-size: 10pt; }
 .tp-step.active .tp-step-name { font-weight: bold; }
 .tp-step-note { font-size: 9pt; color: rgba(255, 255, 255, 0.55); }
-.tp-glyph { min-width: 14px; font-weight: bold; text-align: center; }
-.tp-glyph.done { color: #57d478; }
-.tp-glyph.active { color: #4a9eff; }
-.tp-glyph.waiting, .tp-glyph.partial { color: #ffb840; }
-.tp-glyph.failed, .tp-glyph.missing { color: #ff545c; }
-.tp-glyph.pending, .tp-glyph.open { color: rgba(255, 255, 255, 0.4); }
 .tp-tag {
   font-size: 7pt; font-weight: bold; padding: 1px 5px; border-radius: 4px;
   color: #ffb840; border: 1px solid rgba(255, 184, 64, 0.6);
@@ -93,14 +93,14 @@
 .tp-tag.runs { color: #4a9eff; border-color: rgba(74, 158, 255, 0.6); }
 
 /* loops */
-.tp-loop { spacing: 10px; padding: 2px 6px; }
-.tp-loop-name { min-width: 70px; font-size: 10pt; }
+.tp-loop { spacing: 10px; padding: 3px 8px; }
+.tp-loop-name { min-width: 62px; font-size: 10pt; }
 .tp-loop-text { font-size: 9.5pt; color: rgba(255, 255, 255, 0.75); }
 .tp-loop-text.passed { color: #57d478; }
 .tp-loop-text.failed { color: #ff545c; }
 .tp-loop-text.running { color: #4a9eff; }
-.tp-loop-detail { font-size: 9pt; color: rgba(255, 255, 255, 0.55); padding-left: 86px; }
-.tp-loop-detail.warn { color: #ffb840; }
+.tp-loop-detail { font-size: 9pt; color: rgba(255, 255, 255, 0.55); padding-left: 108px; spacing: 6px; }
+.tp-flaky { font-size: 9pt; color: #ffb840; }
 .tp-dots { spacing: 4px; }
 .tp-dot { width: 12px; height: 12px; border-radius: 6px; }
 .tp-dot.pending { background-color: rgba(255, 255, 255, 0.14); }
@@ -109,21 +109,20 @@
 .tp-dot.blocked { background-color: #ff545c; }
 
 /* acceptance criteria */
-.tp-criterion { spacing: 8px; padding: 2px 6px; }
+.tp-criterion { spacing: 10px; padding: 3px 8px; }
 .tp-criterion-text { font-size: 10pt; }
 .tp-where { font-family: monospace; font-size: 8.5pt; color: rgba(255, 255, 255, 0.5); }
 
 /* activity log */
-.tp-log-row { spacing: 10px; padding: 1px 6px; }
-.tp-log-time { min-width: 70px; font-size: 8.5pt; color: rgba(255, 255, 255, 0.45); }
+.tp-log-row { spacing: 8px; padding: 1px 8px; }
+.tp-log-time { min-width: 62px; font-size: 8.5pt; color: rgba(255, 255, 255, 0.45); }
 .tp-log-text { font-size: 9pt; color: rgba(255, 255, 255, 0.8); }
 .tp-log-text.warn { color: #ffb840; }
 .tp-log-text.error { color: #ff7a80; }
 
 /* footer */
-.tp-footer { padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
-.tp-remove {
-  font-size: 9pt; padding: 3px 10px; border-radius: 6px;
-  color: rgba(255, 255, 255, 0.7);
-}
-.tp-remove:hover, .tp-remove:focus { background-color: rgba(255, 84, 92, 0.25); color: #ffffff; }
+.tp-footer { spacing: 6px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.tp-remove-box { spacing: 6px; }
+.tp-remove-label { font-size: 9pt; color: rgba(255, 255, 255, 0.7); }
+.tp-remove { padding: 4px 10px 4px 8px; border-radius: 6px; }
+.tp-remove:hover, .tp-remove:focus { background-color: rgba(255, 84, 92, 0.25); }

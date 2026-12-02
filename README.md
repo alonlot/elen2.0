@@ -5,15 +5,29 @@ progress of a do-ticket run in the GNOME top panel.
 
 - A ring in the panel has one segment for each of the 10 do-ticket steps.
   Green = done, blue = in progress, amber = waiting for you, red = stopped or failed.
+  The icon in the ring shows what Claude does now.
 - The panel text shows the ticket ID and `8/10`, or `needs approval`, or `stopped`.
 - Click it to see the steps, the review loop and CI loop counters, the acceptance
   criteria, the Jira and MR links, and the last activity.
 - You get a desktop notification when Claude waits for your approval (plan, hand over),
   when Claude stops and needs you, and when Claude hands over the ticket.
 
-| In progress | Waiting for you | Stopped |
-| --- | --- | --- |
-| ![In progress](docs/screenshots/in-progress.png) | ![Waiting](docs/screenshots/waiting.png) | ![Stopped](docs/screenshots/stopped.png) |
+| In progress | Waiting for you | Stopped | Handed over |
+| --- | --- | --- | --- |
+| ![In progress](docs/screenshots/in-progress.png) | ![Waiting](docs/screenshots/waiting.png) | ![Stopped](docs/screenshots/stopped.png) | ![Handed over](docs/screenshots/handed-over.png) |
+
+## Icons
+
+Each step has its own icon. The icon color shows the step status.
+
+![Icon set](docs/screenshots/icons.png)
+
+- The panel shows the icon of the step that runs now, in the middle of the ring
+  (for example the chip during the hardware test).
+- The running step has a spinner. A running pipeline pulses.
+- When Claude waits for you or stops, the panel icon pulses. It stops after you open the popup.
+- The icons are in `icon-data.js` as small SVG drawings (24x24, 2 px line). The extension
+  makes them in the status color when it runs. They do not depend on the icon theme.
 
 ## How it works
 
