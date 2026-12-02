@@ -1,0 +1,9 @@
+{
+  "uuid": "ticket-progress@alonlot.github.io",
+  "name": "Ticket Progress",
+  "description": "Shows the progress of a Claude Code do-ticket run in the top panel: the 10 steps, the review and CI loops, the acceptance criteria and when Claude stops and needs you. Claude updates it through the ticket-progress MCP server (see README).",
+  "shell-version": ["45", "46", "47", "48"],
+  "settings-schema": "org.gnome.shell.extensions.ticket-progress",
+  "url": "https://github.com/alonlot/elen2.0/tree/ticket-progress-extension",
+  "version": 1
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.ticket-progress" path="/org/gnome/shell/extensions/ticket-progress/">
+    <key name="state-dir" type="s">
+      <default>''</default>
+      <summary>Folder with the ticket state files</summary>
+      <description>Empty = $XDG_STATE_HOME/ticket-progress (the default of the MCP server). If you change it, set TICKET_PROGRESS_DIR for the MCP server to the same folder.</description>
+    </key>
+    <key name="notify" type="b">
+      <default>true</default>
+      <summary>Show a notification when Claude waits for approval, stops, or hands over a ticket</summary>
+    </key>
+    <key name="hide-when-empty" type="b">
+      <default>false</default>
+      <summary>Hide the panel button when there is no ticket</summary>
+    </key>
+  </schema>
+</schemalist>

@@ -1,0 +1,129 @@
+/* Ticket Progress. Green = done, blue = in progress, amber = waiting for you,
+   red = stopped or failed, grey = not started. Same colors as indicator.js. */
+
+/* ---------- panel ---------- */
+.tp-panel-box { spacing: 6px; }
+.tp-panel-label { font-weight: bold; font-size: 10pt; }
+.tp-panel-label.none { color: rgba(255, 255, 255, 0.55); font-weight: normal; }
+.tp-panel-label.waiting { color: #ffb840; }
+.tp-panel-label.blocked { color: #ff545c; }
+.tp-panel-label.done { color: #57d478; }
+
+/* ---------- popup ---------- */
+.tp-popup .popup-menu-content { padding: 6px 0; }
+.tp-item, .tp-item:hover, .tp-item:focus, .tp-item:active {
+  background-color: transparent; padding: 0; margin: 0;
+}
+.tp-scroll { max-height: 720px; }
+.tp-content { width: 470px; spacing: 12px; padding: 6px 16px 4px 16px; }
+
+.tp-empty-title { font-weight: bold; font-size: 11pt; }
+.tp-dim { color: rgba(255, 255, 255, 0.55); font-size: 9pt; }
+
+/* tabs (more than one ticket) */
+.tp-tabs { spacing: 6px; }
+.tp-tab {
+  padding: 3px 10px; border-radius: 99px; font-size: 9pt; font-weight: bold;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background-color: rgba(255, 255, 255, 0.04);
+}
+.tp-tab:hover, .tp-tab:focus { background-color: rgba(255, 255, 255, 0.12); }
+.tp-tab.selected { background-color: rgba(74, 158, 255, 0.28); border-color: #4a9eff; }
+.tp-tab.waiting { color: #ffb840; }
+.tp-tab.blocked { color: #ff545c; }
+.tp-tab.done { color: #57d478; }
+
+/* header */
+.tp-header { spacing: 3px; }
+.tp-ticket-id { font-weight: 800; font-size: 14pt; }
+.tp-title { font-size: 10.5pt; }
+.tp-branch { font-family: monospace; font-size: 9pt; color: rgba(255, 255, 255, 0.6); }
+.tp-chip {
+  font-size: 8pt; font-weight: bold; padding: 2px 9px; border-radius: 99px;
+  color: #10131a;
+}
+.tp-chip.active { background-color: #4a9eff; }
+.tp-chip.waiting { background-color: #ffb840; }
+.tp-chip.blocked { background-color: #ff545c; }
+.tp-chip.done { background-color: #57d478; }
+.tp-links { spacing: 6px; padding-top: 4px; }
+.tp-link {
+  font-size: 9pt; padding: 3px 10px; border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+.tp-link:hover, .tp-link:focus { background-color: rgba(255, 255, 255, 0.18); }
+
+/* banners */
+.tp-banner { padding: 8px 12px; border-radius: 8px; spacing: 2px; border-left-width: 4px; }
+.tp-banner-title { font-size: 8.5pt; font-weight: bold; }
+.tp-banner-text { font-size: 10pt; }
+.tp-banner.waiting { background-color: rgba(255, 184, 64, 0.14); border-color: #ffb840; }
+.tp-banner.waiting .tp-banner-title { color: #ffb840; }
+.tp-banner.blocked { background-color: rgba(255, 84, 92, 0.16); border-color: #ff545c; }
+.tp-banner.blocked .tp-banner-title { color: #ff545c; }
+.tp-banner.done { background-color: rgba(87, 212, 120, 0.13); border-color: #57d478; }
+.tp-banner.done .tp-banner-title { color: #57d478; }
+
+/* sections */
+.tp-section { spacing: 3px; }
+.tp-section-title {
+  font-size: 8pt; font-weight: bold; color: rgba(255, 255, 255, 0.5);
+  padding-bottom: 2px;
+}
+
+/* steps */
+.tp-step { spacing: 8px; padding: 3px 6px; border-radius: 6px; }
+.tp-step.active { background-color: rgba(74, 158, 255, 0.16); }
+.tp-step.waiting { background-color: rgba(255, 184, 64, 0.14); }
+.tp-step.failed { background-color: rgba(255, 84, 92, 0.14); }
+.tp-step.pending .tp-step-name { color: rgba(255, 255, 255, 0.5); }
+.tp-step-name { font-size: 10pt; }
+.tp-step.active .tp-step-name { font-weight: bold; }
+.tp-step-note { font-size: 9pt; color: rgba(255, 255, 255, 0.55); }
+.tp-glyph { min-width: 14px; font-weight: bold; text-align: center; }
+.tp-glyph.done { color: #57d478; }
+.tp-glyph.active { color: #4a9eff; }
+.tp-glyph.waiting, .tp-glyph.partial { color: #ffb840; }
+.tp-glyph.failed, .tp-glyph.missing { color: #ff545c; }
+.tp-glyph.pending, .tp-glyph.open { color: rgba(255, 255, 255, 0.4); }
+.tp-tag {
+  font-size: 7pt; font-weight: bold; padding: 1px 5px; border-radius: 4px;
+  color: #ffb840; border: 1px solid rgba(255, 184, 64, 0.6);
+}
+.tp-tag.runs { color: #4a9eff; border-color: rgba(74, 158, 255, 0.6); }
+
+/* loops */
+.tp-loop { spacing: 10px; padding: 2px 6px; }
+.tp-loop-name { min-width: 70px; font-size: 10pt; }
+.tp-loop-text { font-size: 9.5pt; color: rgba(255, 255, 255, 0.75); }
+.tp-loop-text.passed { color: #57d478; }
+.tp-loop-text.failed { color: #ff545c; }
+.tp-loop-text.running { color: #4a9eff; }
+.tp-loop-detail { font-size: 9pt; color: rgba(255, 255, 255, 0.55); padding-left: 86px; }
+.tp-loop-detail.warn { color: #ffb840; }
+.tp-dots { spacing: 4px; }
+.tp-dot { width: 12px; height: 12px; border-radius: 6px; }
+.tp-dot.pending { background-color: rgba(255, 255, 255, 0.14); }
+.tp-dot.done { background-color: #57d478; }
+.tp-dot.waiting { background-color: #ffb840; }
+.tp-dot.blocked { background-color: #ff545c; }
+
+/* acceptance criteria */
+.tp-criterion { spacing: 8px; padding: 2px 6px; }
+.tp-criterion-text { font-size: 10pt; }
+.tp-where { font-family: monospace; font-size: 8.5pt; color: rgba(255, 255, 255, 0.5); }
+
+/* activity log */
+.tp-log-row { spacing: 10px; padding: 1px 6px; }
+.tp-log-time { min-width: 70px; font-size: 8.5pt; color: rgba(255, 255, 255, 0.45); }
+.tp-log-text { font-size: 9pt; color: rgba(255, 255, 255, 0.8); }
+.tp-log-text.warn { color: #ffb840; }
+.tp-log-text.error { color: #ff7a80; }
+
+/* footer */
+.tp-footer { padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.tp-remove {
+  font-size: 9pt; padding: 3px 10px; border-radius: 6px;
+  color: rgba(255, 255, 255, 0.7);
+}
+.tp-remove:hover, .tp-remove:focus { background-color: rgba(255, 84, 92, 0.25); color: #ffffff; }
