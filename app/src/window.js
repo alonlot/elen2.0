@@ -1,0 +1,523 @@
+// Main window: ticket list on the left, the full progress of one ticket on the right.
+import Adw from 'gi://Adw?version=1';
+import Gdk from 'gi://Gdk?version=4.0';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Gtk from 'gi://Gtk?version=4.0';
+import Pango from 'gi://Pango';
+
+import {STATUS_HEX, svg} from './icon-data.js';
+import {
+    CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, int, liveIcon, pickTicket,
+    statusIconName, statusOf, stepIconName, stepStatus, steps, str,
+} from './model.js';
+import {TicketStore, defaultStateDir} from './store.js';
+import {openThread, threadOf} from './t3.js';
+
+const encoder = new TextEncoder();
+const iconCache = new Map();
+
+const CSS = `
+.tp-chip { border-radius: 99px; padding: 3px 12px 3px 8px; font-weight: bold; font-size: 0.85em; color: #10131a; }
+.tp-chip.active { background: ${STATUS_HEX.active}; }
+.tp-chip.waiting { background: ${STATUS_HEX.waiting}; }
+.tp-chip.blocked { background: ${STATUS_HEX.blocked}; }
+.tp-chip.done { background: ${STATUS_HEX.done}; }
+.tp-status.active { color: ${STATUS_HEX.active}; }
+.tp-status.waiting { color: ${STATUS_HEX.waiting}; }
+.tp-status.blocked { color: ${STATUS_HEX.blocked}; }
+.tp-status.done { color: ${STATUS_HEX.done}; }
+.tp-banner { border-radius: 12px; padding: 14px 16px; border-left: 5px solid; }
+.tp-banner.waiting { background: alpha(${STATUS_HEX.waiting}, 0.15); border-color: ${STATUS_HEX.waiting}; }
+.tp-banner.blocked { background: alpha(${STATUS_HEX.blocked}, 0.15); border-color: ${STATUS_HEX.blocked}; }
+.tp-banner.done { background: alpha(${STATUS_HEX.done}, 0.14); border-color: ${STATUS_HEX.done}; }
+.tp-banner-title { font-weight: bold; font-size: 0.85em; }
+.tp-banner.waiting .tp-banner-title { color: ${STATUS_HEX.waiting}; }
+.tp-banner.blocked .tp-banner-title { color: ${STATUS_HEX.blocked}; }
+.tp-banner.done .tp-banner-title { color: ${STATUS_HEX.done}; }
+.tp-tag { font-size: 0.7em; font-weight: bold; border-radius: 4px; padding: 1px 6px;
+  color: ${STATUS_HEX.waiting}; border: 1px solid alpha(${STATUS_HEX.waiting}, 0.6); }
+.tp-tag.runs { color: ${STATUS_HEX.active}; border-color: alpha(${STATUS_HEX.active}, 0.6); }
+.tp-dot { min-width: 12px; min-height: 12px; border-radius: 6px; background: alpha(currentColor, 0.15); }
+.tp-dot.done { background: ${STATUS_HEX.done}; }
+.tp-dot.waiting { background: ${STATUS_HEX.waiting}; }
+.tp-dot.blocked { background: ${STATUS_HEX.blocked}; }
+.tp-mono { font-family: monospace; }
+.tp-step-active { background: alpha(${STATUS_HEX.active}, 0.12); }
+.tp-step-waiting { background: alpha(${STATUS_HEX.waiting}, 0.12); }
+.tp-step-failed { background: alpha(${STATUS_HEX.failed}, 0.12); }
+progressbar.tp-progress trough { min-height: 8px; border-radius: 4px; }
+progressbar.tp-progress progress { min-height: 8px; border-radius: 4px; background: ${STATUS_HEX.done}; }
+`;
+
+// Light grey is too faint on a light background: use a darker grey there.
+function hexOf(color) {
+    if (color === 'muted' && !Adw.StyleManager.get_default().dark)
+        return '#6b7380';
+    if (color === 'white' && !Adw.StyleManager.get_default().dark)
+        return '#ffffff';
+    return STATUS_HEX[color] ?? color;
+}
+
+function gicon(name, color) {
+    const hex = hexOf(color);
+    const key = `${name}:${hex}`;
+    let icon = iconCache.get(key);
+    if (!icon) {
+        icon = Gio.BytesIcon.new(new GLib.Bytes(encoder.encode(svg(name, hex))));
+        iconCache.set(key, icon);
+    }
+    return icon;
+}
+
+function img(name, color, size = 16) {
+    return new Gtk.Image({gicon: gicon(name, color), pixel_size: size, valign: Gtk.Align.CENTER});
+}
+
+function lbl(text, classes = [], opts = {}) {
+    const l = new Gtk.Label({
+        label: str(text), xalign: 0, css_classes: classes,
+        wrap: !!opts.wrap, wrap_mode: Pango.WrapMode.WORD_CHAR,
+        ellipsize: opts.wrap ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END,
+        selectable: !!opts.selectable, hexpand: !!opts.hexpand,
+    });
+    return l;
+}
+
+function hbox(spacing, ...children) {
+    const box = new Gtk.Box({spacing, valign: Gtk.Align.CENTER});
+    for (const c of children)
+        box.append(c);
+    return box;
+}
+
+function duration(start, end) {
+    if (!start)
+        return '';
+    const s = Math.max(0, Math.round((end ?? Date.now() / 1000) - start));
+    if (s < 60)
+        return `${s} s`;
+    if (s < 3600)
+        return `${Math.floor(s / 60)} min`;
+    return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+
+function clock(seconds) {
+    return seconds ? GLib.DateTime.new_from_unix_local(Math.floor(seconds)).format('%b %d %H:%M:%S') : '';
+}
+
+function openWebUrl(window, url) {
+    if (!/^https?:\/\//.test(str(url)))
+        return;
+    new Gtk.UriLauncher({uri: url}).launch(window, null, null);
+}
+
+export const TicketWindow = GObject.registerClass(
+class TicketWindow extends Adw.ApplicationWindow {
+    _init(app) {
+        super._init({application: app, title: 'Ticket Progress', default_width: 1120, default_height: 860});
+        this._tickets = [];
+        this._selectedId = null;
+        this._rows = new Map();
+
+        const provider = new Gtk.CssProvider();
+        provider.load_from_string(CSS);
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+        this._toasts = new Adw.ToastOverlay();
+        this._split = new Adw.NavigationSplitView({min_sidebar_width: 260, max_sidebar_width: 340});
+        this._toasts.set_child(this._split);
+        this.set_content(this._toasts);
+
+        // ---- sidebar ----
+        const sideView = new Adw.ToolbarView();
+        const sideHeader = new Adw.HeaderBar();
+        const menu = new Gio.Menu();
+        menu.append('Refresh', 'win.refresh');
+        menu.append('Quit', 'app.quit');
+        sideHeader.pack_end(new Gtk.MenuButton({icon_name: 'open-menu-symbolic', menu_model: menu,
+            tooltip_text: 'Menu'}));
+        sideView.add_top_bar(sideHeader);
+        this._list = new Gtk.ListBox({css_classes: ['navigation-sidebar']});
+        this._list.connect('row-selected', (_l, row) => {
+            if (row?._ticketId && row._ticketId !== this._selectedId) {
+                this._selectedId = row._ticketId;
+                this._showDetail();
+            }
+            if (row)
+                this._split.show_content = true;
+        });
+        this._empty = new Adw.StatusPage({
+            paintable: Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+                .lookup_by_gicon(gicon('ticket', 'muted'), 128, 1, Gtk.TextDirection.NONE, 0),
+            title: 'No ticket yet',
+            description: 'Claude shows a ticket here when it calls ticket_start of the ticket-progress MCP server.',
+        });
+        this._sideStack = new Gtk.Stack();
+        this._sideStack.add_named(new Gtk.ScrolledWindow({child: this._list, vexpand: true}), 'list');
+        this._sideStack.add_named(lbl(''), 'empty');
+        sideView.set_content(this._sideStack);
+        this._split.set_sidebar(new Adw.NavigationPage({title: 'Tickets', child: sideView}));
+
+        // ---- detail ----
+        const detailView = new Adw.ToolbarView();
+        this._detailHeader = new Adw.HeaderBar();
+        this._t3Button = new Gtk.Button({
+            css_classes: ['suggested-action', 'pill'],
+            tooltip_text: 'Open the T3 Code thread that runs this ticket',
+        });
+        this._t3Button.connect('clicked', () => this._openT3());
+        this._detailHeader.pack_end(this._t3Button);
+        detailView.add_top_bar(this._detailHeader);
+        this._detailStack = new Gtk.Stack();
+        this._detailBox = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 24,
+            margin_top: 24, margin_bottom: 32, margin_start: 12, margin_end: 12});
+        this._detailScroll = new Gtk.ScrolledWindow({
+            child: new Adw.Clamp({maximum_size: 860, child: this._detailBox}), vexpand: true,
+        });
+        this._detailStack.add_named(this._detailScroll, 'detail');
+        this._detailStack.add_named(this._empty, 'empty');
+        detailView.set_content(this._detailStack);
+        this._detailPage = new Adw.NavigationPage({title: 'Ticket', child: detailView});
+        this._split.set_content(this._detailPage);
+
+        const refresh = new Gio.SimpleAction({name: 'refresh'});
+        refresh.connect('activate', () => this._startStore());
+        this.add_action(refresh);
+
+        Adw.StyleManager.get_default().connect('notify::dark', () => this._onTickets(this._tickets));
+        this._startStore();
+        // Update the "5 min ago" texts and the running step time.
+        this._tick = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 30, () => {
+            this._showDetail();
+            return GLib.SOURCE_CONTINUE;
+        });
+        this.connect('close-request', () => {
+            if (this._tick)
+                GLib.source_remove(this._tick);
+            this._tick = 0;
+            this._store?.destroy();
+            this._store = null;
+            return false;
+        });
+    }
+
+    _startStore() {
+        this._store?.destroy();
+        const dir = GLib.getenv('TICKET_PROGRESS_DIR') || defaultStateDir();
+        this._store = new TicketStore(dir, tickets => this._onTickets(tickets));
+    }
+
+    selectTicket(id) {
+        this._selectedId = id;
+        this._onTickets(this._tickets);
+    }
+
+    _onTickets(tickets) {
+        this._tickets = tickets;
+        this._sideStack.visible_child_name = tickets.length ? 'list' : 'empty';
+        this._rebuildList();
+        this._showDetail();
+    }
+
+    _rebuildList() {
+        const selected = pickTicket(this._tickets, this._selectedId);
+        this._list.remove_all();
+        this._rows.clear();
+        for (const t of this._tickets) {
+            const [name, color] = liveIcon(t);
+            const status = statusOf(t);
+            const texts = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 2, hexpand: true});
+            texts.append(lbl(t.id, ['heading']));
+            if (t.title)
+                texts.append(lbl(t.title, ['dim-label', 'caption']));
+            const done = steps(t).filter(s => s.status === 'done').length;
+            texts.append(lbl(status === 'active' ? `${done}/${steps(t).length} steps` : STATUS_TEXT[status],
+                ['caption', 'tp-status', status]));
+            const box = hbox(12, img(name, color, 28), texts);
+            box.margin_top = box.margin_bottom = 6;
+            if (threadOf(t))
+                box.append(img('thread', 'muted', 16));
+            const row = new Gtk.ListBoxRow({child: box});
+            row._ticketId = t.id;
+            this._list.append(row);
+            this._rows.set(t.id, row);
+        }
+        if (selected) {
+            this._selectedId = selected.id;
+            this._list.select_row(this._rows.get(selected.id));
+        }
+    }
+
+    _showDetail() {
+        const ticket = pickTicket(this._tickets, this._selectedId);
+        if (!ticket) {
+            this._detailStack.visible_child_name = 'empty';
+            this._detailPage.title = 'Ticket';
+            this._t3Button.visible = false;
+            return;
+        }
+        this._detailStack.visible_child_name = 'detail';
+        this._detailPage.title = `${ticket.id}${ticket.title ? ` · ${ticket.title}` : ''}`;
+        this._syncT3Button(ticket);
+
+        const scroll = this._detailScroll.vadjustment.value;
+        let child;
+        while ((child = this._detailBox.get_first_child()))
+            this._detailBox.remove(child);
+
+        this._detailBox.append(this._buildHero(ticket));
+        if (ticket.attention?.message) {
+            const blocked = ticket.attention.kind === 'blocked';
+            this._detailBox.append(this._buildBanner(blocked ? 'blocked' : 'waiting',
+                blocked ? 'status-blocked' : 'status-waiting',
+                blocked ? 'CLAUDE STOPPED AND NEEDS YOU' : 'WAITING FOR YOUR APPROVAL',
+                `${str(ticket.attention.message)}\n${ago(ticket.attention.since)}`));
+        }
+        if (ticket.status === 'done' && ticket.summary)
+            this._detailBox.append(this._buildBanner('done', 'flag', 'HANDED OVER', ticket.summary));
+        this._detailBox.append(this._buildSteps(ticket));
+        this._detailBox.append(this._buildLoops(ticket));
+        if (Array.isArray(ticket.criteria) && ticket.criteria.length)
+            this._detailBox.append(this._buildCriteria(ticket.criteria));
+        if (Array.isArray(ticket.log) && ticket.log.length)
+            this._detailBox.append(this._buildLog(ticket.log));
+        this._detailBox.append(this._buildFooter(ticket));
+
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._detailScroll.vadjustment.value = scroll;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _syncT3Button(ticket) {
+        const thread = threadOf(ticket);
+        this._t3Button.visible = !!thread;
+        if (thread) {
+            this._t3Button.set_child(hbox(8, img('thread', 'white', 16),
+                lbl(thread.title ? `T3 Code · ${thread.title}` : 'Open in T3 Code')));
+        }
+    }
+
+    _openT3() {
+        const ticket = pickTicket(this._tickets, this._selectedId);
+        const error = openThread(this, threadOf(ticket));
+        if (error)
+            this._toasts.add_toast(new Adw.Toast({title: error, timeout: 6}));
+    }
+
+    _buildHero(ticket) {
+        const status = statusOf(ticket);
+        const [name, color] = liveIcon(ticket);
+        const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 14});
+
+        const top = hbox(18, img(name, color, 56));
+        const texts = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4, hexpand: true});
+        const chip = hbox(6, img(statusIconName(status), '#10131a', 14), lbl(STATUS_TEXT[status]));
+        chip.css_classes = ['tp-chip', status];
+        chip.halign = Gtk.Align.START;
+        texts.append(hbox(12, lbl(ticket.id, ['title-1']), chip));
+        if (ticket.title)
+            texts.append(lbl(ticket.title, ['title-4'], {wrap: true}));
+        if (ticket.branch)
+            texts.append(hbox(6, img('branch', 'muted', 14), lbl(ticket.branch, ['tp-mono', 'dim-label'], {selectable: true})));
+        top.append(texts);
+        box.append(top);
+
+        const list = steps(ticket);
+        const done = list.filter(s => s.status === 'done').length;
+        const progress = new Gtk.ProgressBar({fraction: list.length ? done / list.length : 0,
+            css_classes: ['tp-progress'], show_text: false, hexpand: true});
+        box.append(hbox(12, progress, lbl(`${done}/${list.length} steps · ${duration(ticket.created,
+            ticket.status === 'done' ? ticket.finished : null)}`, ['dim-label', 'caption'])));
+
+        const links = [
+            ['Jira', 'ticket', ticket.jira_url],
+            ['Merge request', 'merge', ticket.mr_url],
+            ['Pipeline', 'pipeline', ticket.pipeline_url],
+        ].filter(([, , url]) => /^https?:\/\//.test(str(url)));
+        if (links.length) {
+            const bar = hbox(8);
+            for (const [text, iconName, url] of links) {
+                const b = new Gtk.Button({child: hbox(8, img(iconName, 'muted', 16), lbl(text), img('external', 'muted', 12)),
+                    tooltip_text: url});
+                b.connect('clicked', () => openWebUrl(this, url));
+                bar.append(b);
+            }
+            box.append(bar);
+        }
+        return box;
+    }
+
+    _buildBanner(kind, iconName, title, text) {
+        const texts = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4, hexpand: true});
+        texts.append(lbl(title, ['tp-banner-title']));
+        texts.append(lbl(text, [], {wrap: true, selectable: true}));
+        const icon = img(iconName, kind, 36);
+        icon.valign = Gtk.Align.START;
+        const box = hbox(14, icon, texts);
+        box.css_classes = ['tp-banner', kind];
+        return box;
+    }
+
+    _group(title, iconName, description = '') {
+        const group = new Adw.PreferencesGroup({description});
+        group.title = title;
+        group.set_header_suffix(img(iconName, 'muted', 16));
+        return group;
+    }
+
+    _buildSteps(ticket) {
+        const group = this._group('Steps', 'steps');
+        for (const step of steps(ticket)) {
+            const status = stepStatus(step);
+            const row = new Adw.ActionRow({
+                title: GLib.markup_escape_text(`${int(step.n)}. ${str(step.name)}`, -1),
+                subtitle: GLib.markup_escape_text(str(step.note), -1),
+            });
+            if (status !== 'pending')
+                row.add_css_class(`tp-step-${status}`);
+            row.add_prefix(img(stepIconName(int(step.n)), status, 26));
+            if (step.gate) {
+                const tag = lbl('HUMAN', ['tp-tag']);
+                tag.valign = Gtk.Align.CENTER;
+                row.add_suffix(tag);
+            }
+            if (int(step.runs) > 1) {
+                const tag = lbl(`×${int(step.runs)}`, ['tp-tag', 'runs']);
+                tag.valign = Gtk.Align.CENTER;
+                row.add_suffix(tag);
+            }
+            if (step.started && status !== 'pending')
+                row.add_suffix(lbl(duration(step.started, status === 'active' ? null : step.finished), ['dim-label', 'caption']));
+            if (status === 'active')
+                row.add_suffix(new Gtk.Spinner({spinning: true, valign: Gtk.Align.CENTER}));
+            else
+                row.add_suffix(img(statusIconName(status), status, 18));
+            group.add(row);
+        }
+        return group;
+    }
+
+    _dots(count, limit, colorOf) {
+        const box = hbox(4);
+        for (let i = 0; i < limit; i++)
+            box.append(new Gtk.Box({css_classes: ['tp-dot', i < count ? colorOf(i) : 'pending'], valign: Gtk.Align.CENTER}));
+        return box;
+    }
+
+    _buildLoops(ticket) {
+        const group = this._group('Loops', 'loops');
+        const review = ticket.review ?? {};
+        const maxRounds = int(review.max_rounds) || 3;
+        const all = Array.isArray(review.rounds) ? review.rounds : [];
+        const rounds = all.filter(r => r.pass === review.pass);
+        const roundColor = r => {
+            if (!int(r.blocking_open))
+                return 'done';
+            return int(r.round) >= maxRounds ? 'blocked' : 'waiting';
+        };
+        const reviewRow = new Adw.ExpanderRow({
+            title: 'Review loop',
+            subtitle: rounds.length
+                ? `${int(review.pass) > 1 ? `pass ${int(review.pass)} · ` : ''}round ${rounds.length}/${maxRounds} · ` +
+                  `${int(rounds[rounds.length - 1].blocking_open)} blocking open`
+                : 'not started',
+        });
+        reviewRow.add_prefix(img('review', rounds.length ? roundColor(rounds[rounds.length - 1]) : 'pending', 26));
+        reviewRow.add_suffix(this._dots(rounds.length, maxRounds, i => roundColor(rounds[i])));
+        for (const r of all) {
+            const row = new Adw.ActionRow({
+                title: `Pass ${int(r.pass)} · round ${int(r.round)}`,
+                subtitle: GLib.markup_escape_text(`${int(r.confirmed)} confirmed · ${int(r.rejected)} rejected · ` +
+                    `${int(r.unsure)} unsure · ${int(r.fixed)} fixed · ${int(r.blocking_open)} blocking open` +
+                    `${r.note ? `\n${str(r.note)}` : ''}`, -1),
+            });
+            row.add_prefix(img(roundColor(r) === 'done' ? 'status-done' : 'status-blocked', roundColor(r), 18));
+            row.add_suffix(lbl(clock(r.at), ['dim-label', 'caption']));
+            reviewRow.add_row(row);
+        }
+        reviewRow.enable_expansion = all.length > 0;
+        group.add(reviewRow);
+
+        const ci = ticket.ci ?? {};
+        const maxPushes = int(ci.max_fix_pushes) || 3;
+        const pushes = int(ci.fix_pushes);
+        const ciStatus = str(ci.status);
+        const ciColor = {passed: 'done', failed: 'failed', running: 'active'}[ciStatus] ?? 'pending';
+        const flaky = Array.isArray(ci.flaky) && ci.flaky.length ? `\nflaky: ${ci.flaky.map(str).join(', ')}` : '';
+        const ciRow = new Adw.ActionRow({
+            title: 'CI fix pushes',
+            subtitle: GLib.markup_escape_text(`${pushes}/${maxPushes} · ${ciStatus ? `pipeline ${ciStatus}` : 'no pipeline yet'}${flaky}`, -1),
+        });
+        ciRow.add_prefix(img('pipeline', ciColor, 26));
+        ciRow.add_suffix(this._dots(pushes, maxPushes, i => (i + 1 >= maxPushes ? 'blocked' : 'waiting')));
+        group.add(ciRow);
+        return group;
+    }
+
+    _buildCriteria(criteria) {
+        const done = criteria.filter(c => c.status === 'done').length;
+        const group = this._group(`Acceptance criteria  ${done}/${criteria.length}`, 'target');
+        for (const c of criteria) {
+            const [iconName, color] = CRITERION_ICON[c.status] ?? CRITERION_ICON.open;
+            const row = new Adw.ActionRow({
+                title: GLib.markup_escape_text(`${int(c.n)}. ${str(c.text)}`, -1),
+                subtitle: GLib.markup_escape_text(str(c.where), -1),
+                title_lines: 0,
+            });
+            row.add_prefix(img(iconName, color, 20));
+            group.add(row);
+        }
+        return group;
+    }
+
+    _buildLog(log) {
+        const group = this._group('Activity', 'activity');
+        const expander = new Adw.ExpanderRow({title: `${log.length} events`, subtitle: str(log[log.length - 1]?.text)});
+        expander.add_prefix(img('activity', 'muted', 22));
+        for (const entry of log.slice().reverse()) {
+            const [iconName, color] = LOG_ICON[entry.level] ?? LOG_ICON.info;
+            const row = new Adw.ActionRow({
+                title: GLib.markup_escape_text(str(entry.text), -1),
+                subtitle: `${clock(entry.at)} · ${ago(entry.at)}`,
+                title_lines: 0,
+            });
+            row.add_prefix(img(iconName, color, 14));
+            expander.add_row(row);
+        }
+        expander.expanded = true;
+        group.add(expander);
+        return group;
+    }
+
+    _buildFooter(ticket) {
+        const remove = new Gtk.Button({child: hbox(8, img('trash', 'muted', 16), lbl('Remove ticket')),
+            css_classes: ['flat'], halign: Gtk.Align.END});
+        remove.connect('clicked', () => this._confirmRemove(ticket.id));
+        const box = hbox(8, img('clock', 'muted', 16),
+            lbl(`started ${clock(ticket.created)} · updated ${ago(ticket.updated)}`, ['dim-label', 'caption'], {hexpand: true}),
+            remove);
+        return box;
+    }
+
+    _confirmRemove(id) {
+        const dialog = new Adw.AlertDialog({
+            heading: `Remove ${id}?`,
+            body: 'This deletes the saved progress of the ticket. If Claude still works on it, its next update fails.',
+        });
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('remove', 'Remove');
+        dialog.set_response_appearance('remove', Adw.ResponseAppearance.DESTRUCTIVE);
+        dialog.connect('response', (_d, response) => {
+            if (response === 'remove') {
+                this._store?.remove(id);
+                if (this._selectedId === id)
+                    this._selectedId = null;
+            }
+        });
+        dialog.present(this);
+    }
+});

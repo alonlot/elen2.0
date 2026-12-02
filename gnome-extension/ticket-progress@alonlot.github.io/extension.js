@@ -1,6 +1,9 @@
 // Ticket Progress: shows the progress of a Claude Code do-ticket run in the panel.
 // Claude writes the progress with the ticket-progress MCP server into JSON files.
 // This extension only reads those files (and deletes one when you remove a ticket).
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -15,6 +18,7 @@ export default class TicketProgressExtension extends Extension {
         this._loaded = false;
         this._indicator = new TicketIndicator(this._settings, {
             remove: id => this._store?.remove(id),
+            openApp: id => this._openApp(id),
         });
         Main.panel.addToStatusArea(this.uuid, this._indicator);
         this._dirId = this._settings.connect('changed::state-dir', () => this._startStore());
@@ -33,6 +37,20 @@ export default class TicketProgressExtension extends Extension {
         this._seen = null;
         this._settings = null;
         clearIconCache();
+    }
+
+    // Start the Ticket Progress app on one ticket. A running app shows that ticket.
+    _openApp(id) {
+        const launcher = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ticket-progress']);
+        if (!GLib.file_test(launcher, GLib.FileTest.IS_EXECUTABLE)) {
+            Main.notify('Ticket Progress', 'The app is not installed. Run install.sh from the repo.');
+            return;
+        }
+        try {
+            Gio.Subprocess.new([launcher, '--ticket', id], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            Main.notify('Ticket Progress', `Cannot start the app: ${e.message}`);
+        }
     }
 
     _startStore() {

@@ -63,6 +63,11 @@ export const ICONS = {
     warn: '<path class="d" d="M10.3 4.2a2 2 0 0 1 3.4 0l7.8 13.3a2 2 0 0 1-1.7 3H4.2a2 2 0 0 1-1.7-3z"/><path d="M12 9.5v4.2M12 17v.01"/>',
     info: '<circle class="f" cx="12" cy="12" r="3"/>',
     clock: '<circle class="d" cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+    // App window
+    window: '<rect class="d" x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/>',
+    // T3 Code thread: two speech bubbles
+    thread: '<path class="d" d="M4 3.5h11a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 15 13H9l-4 3v-3H4a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 4 3.5z"/>' +
+        '<path d="M16.5 8H20a1.5 1.5 0 0 1 1.5 1.5V16a1.5 1.5 0 0 1-1.5 1.5h-1v3l-4-3h-4.5A1.5 1.5 0 0 1 9 16v-.5"/>',
     sparkle: '<path class="d" d="M12 2.5l2.3 6.2 6.2 2.3-6.2 2.3L12 19.5l-2.3-6.2L3.5 11l6.2-2.3z"/><path d="M19 17v4M17 19h4"/>',
 };
 

@@ -4,7 +4,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 
-import {STATUS_HEX, STEP_ICONS, svg} from './icon-data.js';
+import {STATUS_HEX, svg} from './icon-data.js';
 
 const encoder = new TextEncoder();
 const cache = new Map();
@@ -28,17 +28,6 @@ export function icon(name, color, size = 16, styleClass = 'tp-icon') {
         style_class: styleClass,
         y_align: Clutter.ActorAlign.CENTER,
     });
-}
-
-export function stepIconName(n) {
-    return STEP_ICONS[n - 1] ?? 'info';
-}
-
-export function statusIconName(status) {
-    return {
-        done: 'status-done', active: 'status-active', waiting: 'status-waiting',
-        blocked: 'status-blocked', failed: 'status-failed',
-    }[status] ?? 'status-pending';
 }
 
 // Turns forever (spinner). Use for the step that runs now.

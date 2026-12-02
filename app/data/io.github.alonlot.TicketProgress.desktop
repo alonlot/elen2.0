@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ticket Progress
+Comment=Progress of Claude Code do-ticket runs, linked to their T3 Code threads
+Exec=@BIN@
+Icon=io.github.alonlot.TicketProgress
+Terminal=false
+Categories=Development;
+Keywords=claude;ticket;jira;t3;progress;
+StartupNotify=true

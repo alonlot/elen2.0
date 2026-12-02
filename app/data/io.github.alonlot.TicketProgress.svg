@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b3340"/><stop offset="1" stop-color="#151a22"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
+  <g fill="none" stroke-width="9" stroke-linecap="butt">
+    <path d="M66.00 24.05A40 40 0 0 1 85.86 30.50" stroke="#57d478"/>
+    <path d="M89.10 32.85A40 40 0 0 1 101.38 49.75" stroke="#57d478"/>
+    <path d="M102.61 53.56A40 40 0 0 1 102.61 74.44" stroke="#57d478"/>
+    <path d="M101.38 78.25A40 40 0 0 1 89.10 95.15" stroke="#57d478"/>
+    <path d="M85.86 97.50A40 40 0 0 1 66.00 103.95" stroke="#57d478"/>
+    <path d="M62.00 103.95A40 40 0 0 1 42.14 97.50" stroke="#57d478"/>
+    <path d="M38.90 95.15A40 40 0 0 1 26.62 78.25" stroke="#57d478"/>
+    <path d="M25.39 74.44A40 40 0 0 1 25.39 53.56" stroke="#4a9eff"/>
+    <path d="M26.62 49.75A40 40 0 0 1 38.90 32.85" stroke="#5b6470"/>
+    <path d="M42.14 30.50A40 40 0 0 1 62.00 24.05" stroke="#5b6470"/>
+  </g>
+  <g transform="translate(64 64) rotate(-12) translate(-21 -14)">
+    <path d="M0 4a4 4 0 0 1 4-4h34a4 4 0 0 1 4 4v5a5 5 0 0 0 0 10v5a4 4 0 0 1-4 4H4a4 4 0 0 1-4-4v-5a5 5 0 0 0 0-10z" fill="#4a9eff"/>
+    <path d="M29 3v4M29 12v4M29 21v4" stroke="#151a22" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M8 10.5h13M8 17.5h9" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>

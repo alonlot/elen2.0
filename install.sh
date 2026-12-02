@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the Ticket Progress GNOME extension and its MCP server for the current user.
+# Install the Ticket Progress GNOME extension, app and MCP server for the current user.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -7,14 +7,39 @@ UUID="ticket-progress@alonlot.github.io"
 EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$UUID"
 MCP_DIR="$HOME/.local/share/ticket-progress"
 MCP="$MCP_DIR/ticket_progress_mcp.py"
+APP_ID="io.github.alonlot.TicketProgress"
+APP_DIR="$MCP_DIR/app"
 
 say() { printf '\033[96m▸ %s\033[0m\n' "$*"; }
+
+# The app needs GJS with GTK 4 and libadwaita (installed by default on Ubuntu 24.04 GNOME).
+MISSING=()
+for pkg in gjs gir1.2-gtk-4.0 gir1.2-adw-1; do
+  dpkg -s "$pkg" >/dev/null 2>&1 || MISSING+=("$pkg")
+done
+if ((${#MISSING[@]})); then
+  say "Installing: ${MISSING[*]} (needs sudo)"
+  sudo apt-get install -y "${MISSING[@]}"
+fi
 
 say "GNOME Shell extension in $EXT_DIR"
 rm -rf "$EXT_DIR"
 mkdir -p "$EXT_DIR"
 cp -r "$REPO/gnome-extension/$UUID/." "$EXT_DIR/"
 glib-compile-schemas "$EXT_DIR/schemas"
+
+say "App in $APP_DIR"
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR" "$HOME/.local/bin" "$HOME/.local/share/applications" \
+  "$HOME/.local/share/icons/hicolor/scalable/apps"
+cp -L "$REPO/app/src/"*.js "$APP_DIR/"
+sed "s|@APPDIR@|$APP_DIR|g" "$REPO/app/ticket-progress" > "$HOME/.local/bin/ticket-progress"
+chmod 755 "$HOME/.local/bin/ticket-progress"
+sed "s|@BIN@|$HOME/.local/bin/ticket-progress|g" "$REPO/app/data/$APP_ID.desktop" \
+  > "$HOME/.local/share/applications/$APP_ID.desktop"
+cp "$REPO/app/data/$APP_ID.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/"
+gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true
 
 say "MCP server in $MCP"
 mkdir -p "$MCP_DIR"
@@ -40,6 +65,7 @@ Next steps:
     Then run: gnome-extensions enable $UUID
  2. See the panel with a demo ticket:   python3 $MCP demo
     Remove it with the "Remove from panel" button.
+    The app: "Ticket Progress" in the app grid, or: ticket-progress --ticket DEMO-42
  3. Add the text in docs/do-ticket-progress.md to your do-ticket skill,
     so that Claude knows when to call the tools.
  4. To stop the permission prompt for each tool call, add this rule to the

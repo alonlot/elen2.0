@@ -10,91 +10,17 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {STATUS_HEX} from './icon-data.js';
-import {gicon, icon, pulse, spin, statusIconName, stepIconName, stopAnimation} from './icons.js';
+import {gicon, icon, pulse, spin, stopAnimation} from './icons.js';
+import {
+    CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, attentionKey, int, liveIcon, pickTicket,
+    statusIconName, statusOf, stepIconName, stepStatus, steps, str,
+} from './model.js';
 
-const STATUS_TEXT = {
-    active: 'IN PROGRESS',
-    waiting: 'WAITING FOR YOU',
-    blocked: 'STOPPED, NEEDS YOU',
-    done: 'HANDED OVER',
-};
-const CRITERION_ICON = {
-    done: ['status-done', 'done'],
-    partial: ['status-partial', 'waiting'],
-    missing: ['status-failed', 'failed'],
-    open: ['status-pending', 'pending'],
-};
-const LOG_ICON = {info: ['info', 'active'], warn: ['warn', 'waiting'], error: ['status-failed', 'failed']};
 const CHIP_TEXT_HEX = '#10131a';
 const LOG_ROWS = 6;
 
-function str(value) {
-    return value === null || value === undefined ? '' : String(value);
-}
-
-function int(value) {
-    return Number.isInteger(value) ? value : 0;
-}
-
 function rgb(hex) {
     return [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
-}
-
-function ago(seconds) {
-    if (!seconds)
-        return '';
-    const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
-    if (s < 60)
-        return 'now';
-    if (s < 3600)
-        return `${Math.floor(s / 60)} min ago`;
-    if (s < 86400)
-        return `${Math.floor(s / 3600)} h ago`;
-    return `${Math.floor(s / 86400)} d ago`;
-}
-
-function statusOf(ticket) {
-    return STATUS_TEXT[ticket?.status] ? ticket.status : 'active';
-}
-
-function steps(ticket) {
-    return Array.isArray(ticket?.steps) ? ticket.steps : [];
-}
-
-function stepStatus(step) {
-    return ['done', 'active', 'failed', 'waiting'].includes(step?.status) ? step.status : 'pending';
-}
-
-function attentionKey(ticket) {
-    return ticket?.attention?.since ? `${ticket.id}:${ticket.attention.since}` : '';
-}
-
-// The ticket that needs the human first, then the newest one that is not done.
-export function pickTicket(tickets, wantedId) {
-    if (!tickets.length)
-        return null;
-    const wanted = tickets.find(t => t.id === wantedId);
-    if (wanted)
-        return wanted;
-    return tickets.find(t => t.status === 'blocked') ??
-        tickets.find(t => t.status === 'waiting') ??
-        tickets.find(t => t.status !== 'done') ??
-        tickets[0];
-}
-
-// The icon that tells what the ticket does now.
-function liveIcon(ticket) {
-    if (!ticket)
-        return ['ticket', 'muted'];
-    const status = statusOf(ticket);
-    if (status === 'blocked')
-        return ['status-blocked', 'blocked'];
-    if (status === 'waiting')
-        return ['status-waiting', 'waiting'];
-    if (status === 'done')
-        return ['flag', 'done'];
-    const current = steps(ticket).find(s => s.n === ticket.current_step);
-    return current ? [stepIconName(current.n), stepStatus(current) === 'failed' ? 'failed' : 'active'] : ['ticket', 'active'];
 }
 
 function label(text, styleClass, wrap = false) {
@@ -353,23 +279,31 @@ class TicketIndicator extends PanelMenu.Button {
             ['Merge request', 'merge', ticket.mr_url],
             ['Pipeline', 'pipeline', ticket.pipeline_url],
         ].filter(([, , url]) => /^https?:\/\//.test(str(url)));
-        if (links.length) {
-            const bar = new St.BoxLayout({style_class: 'tp-links'});
-            for (const [name, iconName, url] of links) {
-                const button = new St.Button({
-                    style_class: 'tp-link',
-                    can_focus: true,
-                    child: row('tp-link-box', icon(iconName, 'white', 14), label(name, 'tp-link-label'),
-                        icon('external', 'muted', 10)),
-                });
-                button.connect('clicked', () => {
-                    this.menu.close();
-                    openUrl(url);
-                });
-                bar.add_child(button);
-            }
-            box.add_child(bar);
+        const bar = new St.BoxLayout({style_class: 'tp-links'});
+        const appButton = new St.Button({
+            style_class: 'tp-link app',
+            can_focus: true,
+            child: row('tp-link-box', icon('window', 'white', 14), label('Open in app', 'tp-link-label')),
+        });
+        appButton.connect('clicked', () => {
+            this.menu.close();
+            this._actions.openApp(ticket.id);
+        });
+        bar.add_child(appButton);
+        for (const [name, iconName, url] of links) {
+            const button = new St.Button({
+                style_class: 'tp-link',
+                can_focus: true,
+                child: row('tp-link-box', icon(iconName, 'white', 14), label(name, 'tp-link-label'),
+                    icon('external', 'muted', 10)),
+            });
+            button.connect('clicked', () => {
+                this.menu.close();
+                openUrl(url);
+            });
+            bar.add_child(button);
         }
+        box.add_child(bar);
         return box;
     }
 
