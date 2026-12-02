@@ -13,7 +13,7 @@ import {STATUS_HEX} from './icon-data.js';
 import {gicon, icon, pulse, spin, stopAnimation} from './icons.js';
 import {
     CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, attentionKey, int, liveIcon, pickTicket,
-    statusIconName, statusOf, stepIconName, stepStatus, steps, str,
+    statusIconName, statusOf, stepIconName, stepStatus, steps, str, t3Thread,
 } from './model.js';
 
 const CHIP_TEXT_HEX = '#10131a';
@@ -290,6 +290,20 @@ class TicketIndicator extends PanelMenu.Button {
             this._actions.openApp(ticket.id);
         });
         bar.add_child(appButton);
+        const thread = t3Thread(ticket);
+        if (thread) {
+            const t3Button = new St.Button({
+                style_class: 'tp-link t3',
+                can_focus: true,
+                child: row('tp-link-box', icon('thread', 'white', 14),
+                    label('T3 Code', 'tp-link-label')),
+            });
+            t3Button.connect('clicked', () => {
+                this.menu.close();
+                this._actions.openT3(thread);
+            });
+            bar.add_child(t3Button);
+        }
         for (const [name, iconName, url] of links) {
             const button = new St.Button({
                 style_class: 'tp-link',

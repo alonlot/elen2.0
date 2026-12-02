@@ -219,5 +219,85 @@ class ToolTest(Base):
         self.assertEqual([f.name for f in self.dir.iterdir() if f.name.startswith(".tmp")], [])
 
 
+class T3LinkTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.t3home = self.dir / "t3home"
+        self._saved = {k: os.environ.get(k) for k in ("T3CODE_THREAD_ID", "T3CODE_HOME")}
+        tp._t3_cache = None
+
+    def tearDown(self):
+        for k, v in self._saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        tp._t3_cache = None
+        super().tearDown()
+
+    def make_t3(self, folder="userdata", env_id="env-1", origin="http://127.0.0.1:3773"):
+        state = self.t3home / folder
+        state.mkdir(parents=True)
+        (state / "environment-id").write_text(env_id + "\n")
+        (state / "server-runtime.json").write_text(json.dumps({"version": 1, "origin": origin}))
+        os.environ["T3CODE_HOME"] = str(self.t3home)
+
+    def test_no_t3_no_link(self):
+        os.environ.pop("T3CODE_THREAD_ID", None)
+        text = self.ok("ticket_start")
+        self.assertIn("Not started by T3 Code", text)
+        self.assertNotIn("t3", self.state())
+
+    def test_link_from_env(self):
+        self.make_t3()
+        os.environ["T3CODE_THREAD_ID"] = "thread:project:p1:abc"
+        text = self.ok("ticket_start")
+        self.assertIn("thread:project:p1:abc", text)
+        t3 = self.state()["t3"]
+        self.assertEqual(t3["thread_id"], "thread:project:p1:abc")
+        self.assertEqual(t3["environment_id"], "env-1")
+        self.assertEqual(t3["scheme"], "t3code")
+        self.assertEqual(t3["web_origin"], "http://127.0.0.1:3773")
+
+    def test_dev_build_and_bad_origin(self):
+        self.make_t3(folder="dev", origin="javascript:alert(1)")
+        os.environ["T3CODE_THREAD_ID"] = "t1"
+        self.ok("ticket_start")
+        t3 = self.state()["t3"]
+        self.assertEqual(t3["scheme"], "t3code-dev")
+        self.assertEqual(t3["web_origin"], "")
+
+    def test_new_thread_keeps_old(self):
+        self.make_t3()
+        os.environ["T3CODE_THREAD_ID"] = "t1"
+        self.ok("ticket_start")
+        tp._t3_cache = None
+        os.environ["T3CODE_THREAD_ID"] = "t2"
+        self.ok("ticket_step", step=1, status="active")
+        t3 = self.state()["t3"]
+        self.assertEqual(t3["thread_id"], "t2")
+        self.assertEqual(t3["previous"], ["t1"])
+
+    def test_manual_thread_id(self):
+        os.environ.pop("T3CODE_THREAD_ID", None)
+        self.make_t3()
+        self.ok("ticket_start", t3_thread_id="manual-1")
+        self.assertEqual(self.state()["t3"]["thread_id"], "manual-1")
+        _, is_error = self.call("ticket_start", t3_thread_id="bad\nid")
+        self.assertTrue(is_error)
+
+    def test_thread_from_parent_process(self):
+        # The server itself does not have the variable, its parent shell has it.
+        self.make_t3()
+        code = ("import sys; sys.path.insert(0, %r); import ticket_progress_mcp as tp; "
+                "print(tp.call_tool('ticket_start', {'ticket_id': 'T-1'})[0])") % str(HERE)
+        env = {**os.environ, "T3CODE_THREAD_ID": "from-parent"}
+        out = subprocess.run(
+            ["sh", "-c", 'env -u T3CODE_THREAD_ID "$0" -c "$1"; true', sys.executable, code],
+            env=env, capture_output=True, text=True, timeout=30)
+        self.assertIn("from-parent", out.stdout, out.stderr)
+        self.assertEqual(self.state()["t3"]["thread_id"], "from-parent")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,8 @@
 # Ticket Progress
 
-A GNOME Shell extension and an MCP server. Claude Code uses the MCP server to show the
-progress of a do-ticket run in the GNOME top panel.
+A GNOME Shell extension, a desktop app and an MCP server. Claude Code uses the MCP server to
+show the progress of a do-ticket run in the GNOME top panel and in the app. When T3 Code runs
+the Claude session, the ticket is linked to its T3 Code thread: one click opens that thread.
 
 - A ring in the panel has one segment for each of the 10 do-ticket steps.
   Green = done, blue = in progress, amber = waiting for you, red = stopped or failed.
@@ -29,13 +30,56 @@ Each step has its own icon. The icon color shows the step status.
 - The icons are in `icon-data.js` as small SVG drawings (24x24, 2 px line). The extension
   makes them in the status color when it runs. They do not depend on the icon theme.
 
+## The app
+
+![App](docs/screenshots/app.png)
+
+"Ticket Progress" in the app grid, or `ticket-progress --ticket <ID>` in a terminal. The
+"Open in app" button in the panel popup opens it on that ticket.
+
+- A list of all tickets, and the full progress of one ticket: the time of each step,
+  each review round (click to expand), CI, acceptance criteria and the full activity log.
+- **Open in T3 Code** (top right, or Ctrl+T) opens the T3 Code thread that runs the ticket.
+- It reads the same state files as the panel and updates live. Light and dark style.
+- One instance: a second `ticket-progress --ticket X` shows ticket X in the open window.
+- GTK 4 and libadwaita with GJS, the same as GNOME apps. Ubuntu 24.04 has all of it.
+
+## Link to the T3 Code thread
+
+[T3 Code](https://github.com/pingdotgg/t3code) runs Claude Code in "threads". When T3 Code
+runs the Claude session that does a ticket, the ticket is linked to that thread by itself.
+You do not need to do anything.
+
+How it works:
+
+1. T3 Code starts Claude Code with `T3CODE_THREAD_ID=<thread>` in its environment. The MCP
+   server is a child of that Claude process and reads the variable. If the variable is not
+   there, the server reads it from a parent process (T3 Code does the same thing).
+2. The server reads the environment ID from `${T3CODE_HOME:-~/.t3}/userdata/environment-id`
+   and the web address from `server-runtime.json` in the same folder. It saves the IDs in
+   the ticket state.
+3. The panel and the app build the link from the IDs:
+   - T3 Code desktop app installed: `t3code://threads/<environmentId>/<threadId>`.
+     T3 Code opens that thread.
+   - Else the web app: `http://127.0.0.1:3773/<environmentId>/<threadId>`. This works only
+     in a browser that is already paired with the T3 Code server.
+
+If a ticket continues in a new T3 Code thread, the link goes to the new thread. The old
+thread IDs stay in the tooltip of the app button.
+
+These facts come from the T3 Code source (commit `32a5288f`, Dec 2 2026), not from a
+documented API. A T3 Code update can change them.
+
 ## How it works
 
 ```
-Claude Code ──stdio MCP──▶ ticket_progress_mcp.py ──writes──▶ ~/.local/state/ticket-progress/<ID>.json
-                                                                        │ file monitor
-                                                                        ▼
-                                                           GNOME Shell extension (panel + popup)
+T3 Code thread
+  └─ Claude Code ──stdio MCP──▶ ticket_progress_mcp.py ──writes──▶ ~/.local/state/ticket-progress/<ID>.json
+       (T3CODE_THREAD_ID)                                                   │ file monitor
+                                                       ┌────────────────────┴───────────────────┐
+                                                       ▼                                        ▼
+                                          GNOME Shell extension (panel)            Ticket Progress app
+                                                       └──── t3code://threads/<env>/<thread> ───┘
 ```
 
 - The MCP server writes one JSON file for each ticket. It writes a temp file and
@@ -55,8 +99,10 @@ The script:
 
 1. Copies the extension to `~/.local/share/gnome-shell/extensions/ticket-progress@alonlot.github.io`
    and compiles its settings schema.
-2. Copies the MCP server to `~/.local/share/ticket-progress/ticket_progress_mcp.py`.
-3. Registers the server with Claude Code (user scope):
+2. Installs the app: `~/.local/share/ticket-progress/app`, the launcher
+   `~/.local/bin/ticket-progress`, the app-grid entry and the icon.
+3. Copies the MCP server to `~/.local/share/ticket-progress/ticket_progress_mcp.py`.
+4. Registers the server with Claude Code (user scope):
    `claude mcp add --scope user ticket-progress -- python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py`
 
 Then:
@@ -76,7 +122,7 @@ Remove: `./uninstall.sh`.
 
 | Tool | Use in the do-ticket flow |
 | --- | --- |
-| `ticket_start` | Start to show a ticket. Set the title, Jira link and branch. `reset` starts over. |
+| `ticket_start` | Start to show a ticket. Set the title, Jira link and branch. `reset` starts over. Links the T3 Code thread (or give `t3_thread_id`). |
 | `ticket_step` | Set step 1 to 10 to `active`, `done`, `failed`, or `waiting` (only the human gates 3 and 10). Going back to an earlier step sets the later steps to pending again. |
 | `ticket_criteria` | The acceptance criteria and their status (`open`, `done`, `partial`, `missing`) with file:line. |
 | `ticket_review_round` | The verifier counts of one review round, and the blocking findings that stay open. |
@@ -118,7 +164,8 @@ python3 -m unittest discover -s mcp -v
 ```
 
 The tests start the server as a subprocess and send it MCP messages over stdio. They also
-check the tools, the loop limits and the ticket ID check (no path traversal).
+check the tools, the loop limits, the ticket ID check (no path traversal) and the T3 Code
+link (from the environment, from a parent process, dev builds, a new thread).
 
 ## Known limits
 
@@ -128,5 +175,7 @@ check the tools, the loop limits and the ticket ID check (no path traversal).
   its next tool call fails with "Call ticket_start first". Remove only finished tickets.
 - `metadata.json` lists GNOME Shell 45 to 48, the same as the Elen 2.0 extension.
   The extension was tested on GNOME Shell 46 only.
+- The T3 Code link was tested with T3 Code's own link parser and a test link handler, not
+  with the T3 Code desktop app itself.
 - The step names are the 10 steps of the do-ticket draft. To change them, edit
   `DO_TICKET_STEPS` in `mcp/ticket_progress_mcp.py`. The extension shows any step list.

@@ -19,6 +19,7 @@ export default class TicketProgressExtension extends Extension {
         this._indicator = new TicketIndicator(this._settings, {
             remove: id => this._store?.remove(id),
             openApp: id => this._openApp(id),
+            openT3: thread => this._openT3(thread),
         });
         Main.panel.addToStatusArea(this.uuid, this._indicator);
         this._dirId = this._settings.connect('changed::state-dir', () => this._startStore());
@@ -50,6 +51,25 @@ export default class TicketProgressExtension extends Extension {
             Gio.Subprocess.new([launcher, '--ticket', id], Gio.SubprocessFlags.NONE);
         } catch (e) {
             Main.notify('Ticket Progress', `Cannot start the app: ${e.message}`);
+        }
+    }
+
+    // Open the T3 Code thread: the desktop app if it is installed, else the web app.
+    _openT3(thread) {
+        let uri = '';
+        if (thread.deepLink && Gio.AppInfo.get_default_for_uri_scheme(thread.scheme))
+            uri = thread.deepLink;
+        else if (thread.webUrl)
+            uri = thread.webUrl;
+        if (!uri) {
+            Main.notify('Ticket Progress', 'Cannot open the T3 Code thread: the T3 Code desktop app ' +
+                `is not installed and the web address is not known.\nThread: ${thread.threadId}`);
+            return;
+        }
+        try {
+            Gio.AppInfo.launch_default_for_uri(uri, global.create_app_launch_context(0, -1));
+        } catch (e) {
+            Main.notify('Ticket Progress', `Cannot open the T3 Code thread: ${e.message}`);
         }
     }
 

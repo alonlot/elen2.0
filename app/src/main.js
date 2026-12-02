@@ -26,6 +26,7 @@ class TicketApp extends Adw.Application {
         this.add_action(quit);
         this.set_accels_for_action('app.quit', ['<Control>q']);
         this.set_accels_for_action('win.refresh', ['F5', '<Control>r']);
+        this.set_accels_for_action('win.open-t3', ['<Control>t']);
     }
 
     vfunc_startup() {

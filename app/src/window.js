@@ -9,7 +9,7 @@ import Pango from 'gi://Pango';
 
 import {STATUS_HEX, svg} from './icon-data.js';
 import {
-    CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, int, liveIcon, pickTicket,
+    CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, int, liveIcon, pickTicket, shortThreadId,
     statusIconName, statusOf, stepIconName, stepStatus, steps, str,
 } from './model.js';
 import {TicketStore, defaultStateDir} from './store.js';
@@ -183,6 +183,10 @@ class TicketWindow extends Adw.ApplicationWindow {
         this._detailPage = new Adw.NavigationPage({title: 'Ticket', child: detailView});
         this._split.set_content(this._detailPage);
 
+        const openT3 = new Gio.SimpleAction({name: 'open-t3'});
+        openT3.connect('activate', () => this._openT3());
+        this.add_action(openT3);
+
         const refresh = new Gio.SimpleAction({name: 'refresh'});
         refresh.connect('activate', () => this._startStore());
         this.add_action(refresh);
@@ -297,7 +301,9 @@ class TicketWindow extends Adw.ApplicationWindow {
         this._t3Button.visible = !!thread;
         if (thread) {
             this._t3Button.set_child(hbox(8, img('thread', 'white', 16),
-                lbl(thread.title ? `T3 Code · ${thread.title}` : 'Open in T3 Code')));
+                lbl(`Open in T3 Code · ${shortThreadId(thread.threadId)}`)));
+            this._t3Button.tooltip_text = `T3 Code thread ${thread.threadId}` +
+                (thread.previous.length ? `\nEarlier threads: ${thread.previous.join(', ')}` : '');
         }
     }
 

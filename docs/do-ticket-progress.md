@@ -25,6 +25,8 @@ ticket-progress MCP tools (mcp__ticket-progress__*).
 - If a tool says STOP, stop and report. Do not continue alone.
 - After a restart or a context summary: ticket_get, then continue from the saved state.
 - If a ticket-progress tool fails, continue the work. The panel is not a gate.
+- In T3 Code, ticket_start links the ticket to the T3 Code thread by itself. If its result
+  says "no thread link" and you run in T3 Code, give t3_thread_id to ticket_start.
 
 ## 1. Requirements
 - Panel: before this step, ticket_start with the ticket ID and title.

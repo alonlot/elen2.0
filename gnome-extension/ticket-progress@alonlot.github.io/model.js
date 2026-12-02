@@ -90,3 +90,33 @@ export function liveIcon(ticket) {
     const current = steps(ticket).find(s => s.n === ticket.current_step);
     return current ? [stepIconName(current.n), stepStatus(current) === 'failed' ? 'failed' : 'active'] : ['ticket', 'active'];
 }
+
+// The T3 Code thread that runs the ticket, with the links to open it, or null.
+// The links are built here from the IDs, not read from the file, so a changed
+// state file cannot make the panel open some other link.
+//   deepLink: opens the thread in the T3 Code desktop app (t3code://threads/<env>/<thread>)
+//   webUrl:   the same thread in the T3 Code web app (needs a browser that is paired)
+export function t3Thread(ticket) {
+    const t3 = ticket?.t3;
+    if (!t3 || typeof t3.thread_id !== 'string' || !t3.thread_id || /[\x00-\x1f\x7f]/.test(t3.thread_id))
+        return null;
+    const env = typeof t3.environment_id === 'string' && !/[\x00-\x1f\x7f]/.test(t3.environment_id)
+        ? t3.environment_id : '';
+    const scheme = /^t3code(-dev)?$/.test(t3.scheme ?? '') ? t3.scheme : 't3code';
+    const origin = /^https?:\/\/[^/\s]+$/.test(t3.web_origin ?? '') ? t3.web_origin : '';
+    const path = env ? `${encodeURIComponent(env)}/${encodeURIComponent(t3.thread_id)}` : '';
+    return {
+        threadId: t3.thread_id,
+        environmentId: env,
+        scheme,
+        deepLink: path ? `${scheme}://threads/${path}` : '',
+        webUrl: path && origin ? `${origin}/${path}` : '',
+        previous: Array.isArray(t3.previous) ? t3.previous.filter(p => typeof p === 'string') : [],
+    };
+}
+
+// Short form of a thread ID for buttons: "thread:project:p1:6b1e9c..." -> "6b1e9c..."
+export function shortThreadId(id) {
+    const last = str(id).split(':').pop();
+    return last.length > 10 ? `${last.slice(0, 8)}…` : last;
+}

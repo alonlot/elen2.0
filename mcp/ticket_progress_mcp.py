@@ -170,9 +170,115 @@ def locked_ticket(ticket_id: str, create: bool = False):
 
 
 def save(path: Path, ticket: dict) -> None:
+    link_t3(ticket, detect_t3())
     ticket["status"] = derive_status(ticket)
     ticket["updated"] = now()
     write_atomic(path, ticket)
+
+
+# ----------------------------------------------------------------------------
+# T3 Code link
+# ----------------------------------------------------------------------------
+# T3 Code starts Claude Code with T3CODE_THREAD_ID=<thread> in its environment
+# (apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts in T3 Code).
+# This server is a child of that Claude process, so it normally inherits the
+# variable. If not, read it from a parent process, as T3 Code itself does.
+# The environment ID is in ${T3CODE_HOME:-~/.t3}/userdata/environment-id.
+
+T3_THREAD_ENV = "T3CODE_THREAD_ID"
+T3_ID_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,300}$")
+_t3_cache: dict | None = None
+
+
+def _parent_pid(pid: int) -> int:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat[stat.rindex(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def _process_env(pid: int) -> dict:
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return {}
+    env = {}
+    for item in raw.split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            env[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    return env
+
+
+def find_env(name: str, depth: int = 12) -> str:
+    """The variable from this process, else from the nearest parent process that has it."""
+    if os.environ.get(name):
+        return os.environ[name]
+    pid = os.getppid()
+    for _ in range(depth):
+        if pid <= 1:
+            break
+        value = _process_env(pid).get(name)
+        if value:
+            return value
+        pid = _parent_pid(pid)
+    return ""
+
+
+def _t3_server(base: Path) -> tuple[str, str, str]:
+    """(environment ID, web origin, link scheme) of a T3 Code home folder."""
+    for folder, scheme in (("userdata", "t3code"), ("dev", "t3code-dev")):
+        state = base / folder
+        try:
+            env_id = (state / "environment-id").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        origin = ""
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            origin = str(json.loads((state / "server-runtime.json").read_text(encoding="utf-8"))
+                         .get("origin", ""))
+        if not re.match(r"^https?://[^/\s]+$", origin):
+            origin = ""
+        if T3_ID_RE.match(env_id):
+            return env_id, origin, scheme
+    return "", "", "t3code"
+
+
+def detect_t3(thread_id: str = "") -> dict | None:
+    """The T3 Code thread that runs this Claude session, or None."""
+    global _t3_cache
+    if not thread_id and _t3_cache is not None:
+        return _t3_cache or None
+    thread = thread_id or find_env(T3_THREAD_ENV)
+    if not thread or not T3_ID_RE.match(thread):
+        if not thread_id:
+            _t3_cache = {}
+        return None
+    home = find_env("T3CODE_HOME").strip()
+    base = Path(home).expanduser() if home else Path.home() / ".t3"
+    env_id, origin, scheme = _t3_server(base)
+    info = {"thread_id": thread, "environment_id": env_id, "scheme": scheme, "web_origin": origin}
+    if not thread_id:
+        _t3_cache = info
+    return info
+
+
+def link_t3(ticket: dict, info: dict | None) -> None:
+    """Save the T3 Code thread in the ticket. A new thread (for example the ticket
+    continues in another T3 thread) becomes the current one; the old one is kept."""
+    if not info:
+        return
+    old = ticket.get("t3") or {}
+    if old.get("thread_id") == info["thread_id"]:
+        if not old.get("environment_id") and info["environment_id"]:
+            old.update({k: info[k] for k in ("environment_id", "scheme", "web_origin")})
+        return
+    previous = list(old.get("previous", []))
+    if old.get("thread_id"):
+        previous = ([old["thread_id"]] + [t for t in previous if t != old["thread_id"]])[:5]
+    ticket["t3"] = {**info, "linked": now(), "previous": previous}
+    add_log(ticket, f"Linked to T3 Code thread {info['thread_id']}.")
 
 
 def derive_status(ticket: dict) -> str:
@@ -249,11 +355,19 @@ def tool_ticket_start(args: dict) -> str:
                 t[key] = clean_text(args[key], key, limit=300)
         if args.get("jira_url") is not None:
             t["jira_url"] = clean_url(args["jira_url"], "jira_url")
+        if args.get("t3_thread_id"):
+            thread = clean_text(args["t3_thread_id"], "t3_thread_id", limit=300)
+            if not T3_ID_RE.match(thread):
+                raise ToolError("t3_thread_id is not a valid T3 Code thread ID.")
+            link_t3(t, detect_t3(thread))
         if fresh:
             add_log(t, "Ticket started.")
         else:
             add_log(t, "Ticket details updated.")
-    return (f"{'Started' if fresh else 'Updated'} ticket {ticket_id}. "
+    t3 = (read_ticket(ticket_id) or {}).get("t3") or {}
+    linked = (f" Linked to T3 Code thread {t3['thread_id']}." if t3.get("thread_id")
+              else " Not started by T3 Code: no thread link.")
+    return (f"{'Started' if fresh else 'Updated'} ticket {ticket_id}.{linked} "
             "The GNOME panel shows it now. Call ticket_step when a step starts or ends.")
 
 
@@ -492,7 +606,8 @@ TOOLS: list[dict] = [
         "description": (
             "Start to show a ticket in the GNOME panel, or change its title, branch or Jira link. "
             "Call it at the start of do-ticket, before step 1. Call it again when you know the "
-            "branch. reset=true deletes the old progress of this ticket."),
+            "branch. reset=true deletes the old progress of this ticket. When T3 Code runs this "
+            "session, the ticket is linked to the T3 Code thread automatically."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -501,6 +616,9 @@ TOOLS: list[dict] = [
                 "jira_url": {"type": "string", "description": "Link to the Jira ticket (https)."},
                 "branch": {"type": "string", "description": "Git branch name."},
                 "reset": {"type": "boolean", "description": "Delete old progress first."},
+                "t3_thread_id": {"type": "string",
+                                 "description": "Only if the automatic link fails: the T3 Code "
+                                                "thread ID that runs this session."},
             },
             "required": ["ticket_id"],
         },
