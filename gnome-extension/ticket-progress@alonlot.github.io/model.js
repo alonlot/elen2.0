@@ -1,8 +1,11 @@
 // Pure helpers about the ticket state. No GNOME imports: the extension and the app use them.
-import {STEP_ICONS} from './icon-data.js';
+import {STEP_ICONS, hasIcon} from './icon-data.js';
 
-export function stepIconName(n) {
-    return STEP_ICONS[n - 1] ?? 'info';
+// The icon of a step: the icon of its flow stage, else (old tickets) by its number.
+export function stepIconName(step) {
+    if (hasIcon(step?.icon))
+        return step.icon;
+    return STEP_ICONS[int(step?.n) - 1] ?? 'info';
 }
 
 export function statusIconName(status) {
@@ -88,7 +91,7 @@ export function liveIcon(ticket) {
     if (status === 'done')
         return ['flag', 'done'];
     const current = steps(ticket).find(s => s.n === ticket.current_step);
-    return current ? [stepIconName(current.n), stepStatus(current) === 'failed' ? 'failed' : 'active'] : ['ticket', 'active'];
+    return current ? [stepIconName(current), stepStatus(current) === 'failed' ? 'failed' : 'active'] : ['ticket', 'active'];
 }
 
 // The T3 Code thread that runs the ticket, with the links to open it, or null.

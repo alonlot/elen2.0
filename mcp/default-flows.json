@@ -1,0 +1,111 @@
+{
+ "version": 1,
+ "default_profile": "firmware",
+ "skill_dirs": [],
+ "stages": {
+  "requirements": {
+   "name": "Requirements",
+   "icon": "requirements",
+   "description": "Grill the human until the task is clear.",
+   "skill": "grill-me",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Interview the human until every open question about the task has an answer. Load the repo skill of this project."
+  },
+  "jira-ticket": {
+   "name": "Ticket",
+   "icon": "ticket",
+   "description": "Write the grill results into Jira as acceptance criteria.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Read the Jira ticket. If there is no ticket, create one. Write the grill results into the ticket as numbered acceptance criteria. Then call ticket_start with jira_url, and ticket_criteria with all criteria (status open)."
+  },
+  "plan": {
+   "name": "Plan",
+   "icon": "plan",
+   "description": "Plan the change. The human approves it.",
+   "skill": "",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Read the related code. Write a plan: files to change, the test seams (the public interfaces that the tests use), tests to add, risks, open questions. Show the plan. STOP and wait for the human to approve it."
+  },
+  "implement": {
+   "name": "Implement",
+   "icon": "implement",
+   "description": "Failing test first, then the code, one slice at a time.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Create the branch <type>/<TICKET-ID>-<short-name> and call ticket_start with the branch. Work in vertical slices: one failing test, then only the code that makes it pass, then the next test. Bug: the first test reproduces the bug. Feature: the tests show the acceptance criteria. Run each new test and show that it fails before you write the code. The expected values come from the ticket, the spec or the datasheet, not from the code. Follow the approved plan."
+  },
+  "cheap-checks": {
+   "name": "Cheap checks",
+   "icon": "checks",
+   "description": "Build, unit tests, static analysis, flash and RAM size.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Run the commands in CLAUDE.md: target build (warnings as errors), unit tests, static analysis, flash/RAM size. Fix all failures before the next stage."
+  },
+  "review-loop": {
+   "name": "Review loop",
+   "icon": "review",
+   "description": "Reviewer agents, then the verifier. Maximum 3 rounds.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "For each round: 1. Write the diff against the base branch to a file. 2. Start these agents in parallel, 2 runs each, with the diff file, the ticket and the plan: cr-local, cr-system, focus, pr-review-toolkit pr-test-analyzer, pr-review-toolkit silent-failure-hunter. 3. Give all findings from all runs to the verifier agent. Keep the focus (ticket) findings in a separate list. 4. Fix only CONFIRMED findings with severity blocking or should-fix. Put nits and UNSURE findings in a list for the MR description. 5. Run the cheap checks again. 6. Call ticket_review_round with the counts, and ticket_criteria with the focus result. Stop the loop when the verifier returns zero CONFIRMED blocking findings. Stop and report to the human if round 3 ends with a CONFIRMED blocking finding, or if the same finding comes back after a fix."
+  },
+  "final-checks": {
+   "name": "Final checks",
+   "icon": "final",
+   "description": "Comments and readability, once.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Run pr-review-toolkit comment-analyzer. Correct wrong comments. Start one agent that gets only the diff. It reports unclear names, magic numbers and changes that a reader cannot understand without more context. After this stage, only comment changes are permitted without a new review round."
+  },
+  "mr-ci": {
+   "name": "Draft MR and CI",
+   "icon": "merge",
+   "description": "Draft merge request and pipeline. Maximum 3 fix pushes.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Commit with the ticket ID in the message. Push. Open a DRAFT merge request and call ticket_ci with status running and mr_url. Watch the pipeline until it ends, then call ticket_ci with passed or failed. If it fails: read the failed job log, find the cause, fix the code, and call ticket_ci with fix_push true. If the fix changes code, go back to the Cheap checks stage. If a job fails and then passes with no code change, report it as flaky. After 3 fix pushes with a failed pipeline, stop and report."
+  },
+  "hardware-test": {
+   "name": "Hardware test",
+   "icon": "chip",
+   "description": "Test the commit that passed CI on the bench.",
+   "skill": "hardware-test",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Test the commit that passed CI. Write the pass criteria before the test. Save the logs and measurements. If a test fails: fix the code, then go back to the Cheap checks stage."
+  },
+  "hand-over": {
+   "name": "Hand over",
+   "icon": "flag",
+   "description": "The MR is ready. A human reviews and merges.",
+   "skill": "",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Write the MR description from the template. Attach the hardware logs. Mark the MR as ready. Do not merge: a human reviews and merges. Report what was done, what was not done, open findings and flaky tests. Then call ticket_finish with a short summary."
+  }
+ },
+ "profiles": {
+  "firmware": {
+   "name": "Firmware ticket",
+   "description": "The full do-ticket flow with review loop, CI and hardware test.",
+   "stages": ["requirements", "jira-ticket", "plan", "implement", "cheap-checks", "review-loop",
+              "final-checks", "mr-ci", "hardware-test", "hand-over"]
+  },
+  "small-change": {
+   "name": "Small change",
+   "description": "A change that does not need the bench: docs, host tools, test-only changes.",
+   "stages": ["requirements", "plan", "implement", "cheap-checks", "review-loop", "mr-ci",
+              "hand-over"]
+  }
+ }
+}

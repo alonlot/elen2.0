@@ -68,6 +68,23 @@ export const ICONS = {
     // T3 Code thread: two speech bubbles
     thread: '<path class="d" d="M4 3.5h11a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 15 13H9l-4 3v-3H4a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 4 3.5z"/>' +
         '<path d="M16.5 8H20a1.5 1.5 0 0 1 1.5 1.5V16a1.5 1.5 0 0 1-1.5 1.5h-1v3l-4-3h-4.5A1.5 1.5 0 0 1 9 16v-.5"/>',
+    // ---- more stage icons for the flow editor ----
+    test: '<path d="M8.5 3h7"/><path class="d" d="M10 3v6l-5.5 9.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/>' +
+        '<path d="M7.3 15h9.4"/>',
+    bug: '<path class="d" d="M8 10a4 4 0 0 1 8 0v4a4 4 0 0 1-8 0z"/>' +
+        '<path d="M12 10v8M9.5 6.5L8 4.5M14.5 6.5L16 4.5M8 12H4M20 12h-4M8.4 16.4L5 18.5M15.6 16.4l3.4 2.1"/>',
+    doc: '<path class="d" d="M6 2.5h8l4.5 4.5v13a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 20V4A1.5 1.5 0 0 1 6 2.5z"/>' +
+        '<path d="M14 2.5V7h4.5M8 12h8M8 16h6"/>',
+    lock: '<rect class="d" x="4.5" y="10.5" width="15" height="10.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2.5"/>',
+    rocket: '<path class="d" d="M12 2.5c3.5 2.2 5 5.8 5 9.5l-2 4H9l-2-4c0-3.7 1.5-7.3 5-9.5z"/>' +
+        '<circle cx="12" cy="10" r="1.8"/><path d="M9 16l-2.5 2.5M15 16l2.5 2.5M12 18v3.5"/>',
+    package: '<path class="d" d="M12 2.5l8.5 4.5v10L12 21.5 3.5 17V7z"/><path d="M3.5 7L12 11.5 20.5 7M12 11.5v10"/>',
+    person: '<circle class="d" cx="12" cy="8" r="4"/><path d="M4.5 21c.8-4 3.8-6.5 7.5-6.5s6.7 2.5 7.5 6.5"/>',
+    wrench: '<path class="d" d="M14.7 3.3a5 5 0 0 0-6 6.6L3.5 15.1a2.1 2.1 0 0 0 3 3l5.2-5.2a5 5 0 0 0 6.6-6l-3 3-2.7-.6-.6-2.7z"/>',
+    eye: '<path class="d" d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    // Flow editor: drag handle and "add"
+    grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
     sparkle: '<path class="d" d="M12 2.5l2.3 6.2 6.2 2.3-6.2 2.3L12 19.5l-2.3-6.2L3.5 11l6.2-2.3z"/><path d="M19 17v4M17 19h4"/>',
 };
 
@@ -76,6 +93,17 @@ export const STEP_ICONS = [
     'requirements', 'ticket', 'plan', 'implement', 'checks',
     'review', 'final', 'merge', 'chip', 'flag',
 ];
+
+// The icons that a flow stage can have, in the order of the icon picker.
+export const STAGE_ICONS = [
+    'requirements', 'ticket', 'plan', 'implement', 'test', 'checks', 'review', 'final',
+    'merge', 'pipeline', 'chip', 'flag', 'bug', 'doc', 'lock', 'rocket', 'package',
+    'person', 'wrench', 'eye', 'thread', 'target', 'branch', 'sparkle', 'clock', 'warn',
+];
+
+export function hasIcon(name) {
+    return typeof name === 'string' && Object.hasOwn(ICONS, name);
+}
 
 export function svg(name, hex) {
     const body = ICONS[name] ?? ICONS.info;

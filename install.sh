@@ -32,7 +32,7 @@ say "App in $APP_DIR"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR" "$HOME/.local/bin" "$HOME/.local/share/applications" \
   "$HOME/.local/share/icons/hicolor/scalable/apps"
-cp -L "$REPO/app/src/"*.js "$APP_DIR/"
+cp -L "$REPO/app/src/"*.js "$REPO/app/src/"*.json "$APP_DIR/"
 sed "s|@APPDIR@|$APP_DIR|g" "$REPO/app/ticket-progress" > "$HOME/.local/bin/ticket-progress"
 chmod 755 "$HOME/.local/bin/ticket-progress"
 sed "s|@BIN@|$HOME/.local/bin/ticket-progress|g" "$REPO/app/data/$APP_ID.desktop" \
@@ -44,6 +44,7 @@ update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true
 say "MCP server in $MCP"
 mkdir -p "$MCP_DIR"
 install -m 755 "$REPO/mcp/ticket_progress_mcp.py" "$MCP"
+install -m 644 "$REPO/mcp/default-flows.json" "$MCP_DIR/default-flows.json"
 
 if command -v claude >/dev/null 2>&1; then
   say "Registering the MCP server with Claude Code (user scope)"
@@ -66,8 +67,11 @@ Next steps:
  2. See the panel with a demo ticket:   python3 $MCP demo
     Remove it with the "Remove from panel" button.
     The app: "Ticket Progress" in the app grid, or: ticket-progress --ticket DEMO-42
- 3. Add the text in docs/do-ticket-progress.md to your do-ticket skill,
-    so that Claude knows when to call the tools.
- 4. To stop the permission prompt for each tool call, add this rule to the
+ 3. Make your flows: ticket-progress --flows   (or Ctrl+L in the app)
+    Your flows are saved in ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows.json
+ 4. Copy the do-ticket skill to your repo (this does not replace your own skill):
+    cp -r $REPO/skills/do-ticket <your repo>/.claude/skills/
+    Then in Claude Code: /do-ticket PROJ-123   or   /do-ticket PROJ-123 profile small-change
+ 5. To stop the permission prompt for each tool call, add this rule to the
     "permissions.allow" list in .claude/settings.json:  "mcp__ticket-progress"
 MSG

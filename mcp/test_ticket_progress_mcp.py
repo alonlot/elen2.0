@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,15 +19,22 @@ class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
-        self._old = os.environ.get("TICKET_PROGRESS_DIR")
+        self.flows = self.dir / "config" / "flows.json"
+        self._old = {k: os.environ.get(k) for k in ("TICKET_PROGRESS_DIR", "TICKET_PROGRESS_FLOWS")}
         os.environ["TICKET_PROGRESS_DIR"] = str(self.dir)
+        os.environ["TICKET_PROGRESS_FLOWS"] = str(self.flows)  # does not exist: default flows
 
     def tearDown(self):
-        if self._old is None:
-            os.environ.pop("TICKET_PROGRESS_DIR", None)
-        else:
-            os.environ["TICKET_PROGRESS_DIR"] = self._old
+        for key, value in self._old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         self._tmp.cleanup()
+
+    def write_flows(self, data):
+        self.flows.parent.mkdir(parents=True, exist_ok=True)
+        self.flows.write_text(json.dumps(data))
 
     def call(self, name, **args):
         text, is_error = tp.call_tool(name, {"ticket_id": "T-1", **args})
@@ -301,3 +309,107 @@ class T3LinkTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CUSTOM = {
+    "default_profile": "quick",
+    "stages": {
+        "grill": {"name": "Grill me", "icon": "requirements", "skill": "grilling",
+                  "skill_path": "/x/grilling/SKILL.md", "description": "Ask questions."},
+        "approve": {"name": "Approve", "icon": "person", "gate": True},
+        "code": {"name": "Code", "icon": "implement", "instructions": "Write it."},
+        "bad id!": {"name": "Dropped"},
+        "noname": {"icon": "plan"},
+    },
+    "profiles": {
+        "quick": {"name": "Quick", "stages": ["grill", "code", "approve", "missing"]},
+        "review-only": {"name": "Review only", "stages": ["approve"]},
+        "empty": {"name": "Empty", "stages": ["missing"]},
+    },
+}
+
+
+class FlowTest(Base):
+    def test_default_file_is_used(self):
+        flows, where = tp.load_flows()
+        self.assertTrue(where.endswith("default-flows.json"))
+        self.assertEqual(flows["default_profile"], "firmware")
+        firmware = flows["profiles"]["firmware"]
+        self.assertEqual(len(firmware["stages"]), 10)
+        gates = [flows["stages"][s]["gate"] for s in firmware["stages"]]
+        self.assertEqual([i + 1 for i, g in enumerate(gates) if g], [3, 10])
+        for sid in firmware["stages"]:
+            self.assertIn(flows["stages"][sid]["icon"], ICON_NAMES)
+
+    def test_custom_file_and_cleanup(self):
+        self.write_flows(CUSTOM)
+        flows, where = tp.load_flows()
+        self.assertEqual(where, str(self.flows))
+        self.assertEqual(set(flows["stages"]), {"grill", "approve", "code"})
+        self.assertEqual(flows["profiles"]["quick"]["stages"], ["grill", "code", "approve"])
+        self.assertNotIn("empty", flows["profiles"])
+        data = json.loads(self.ok("flow_get"))
+        self.assertEqual(data["profile"], "quick")
+        self.assertTrue(data["is_default"])
+        self.assertEqual([s["name"] for s in data["stages"]], ["Grill me", "Code", "Approve"])
+        self.assertEqual(data["stages"][0]["skill_path"], "/x/grilling/SKILL.md")
+        self.assertEqual(data["stages"][1]["instructions"], "Write it.")
+        self.assertEqual(data["other_profiles"], {"review-only": "Review only"})
+
+    def test_bad_file_falls_back(self):
+        self.flows.parent.mkdir(parents=True)
+        self.flows.write_text("{not json")
+        flows, where = tp.load_flows()
+        self.assertTrue(where.endswith("default-flows.json"))
+        self.write_flows({"profiles": {}})
+        self.assertIn("firmware", tp.load_flows()[0]["profiles"])
+
+    def test_unknown_profile(self):
+        text, is_error = tp.call_tool("flow_get", {"profile": "nope"})
+        self.assertTrue(is_error)
+        self.assertIn("firmware (Firmware ticket)", text)
+        text, is_error = self.call("ticket_start", profile="nope")
+        self.assertTrue(is_error)
+        self.assertFalse((self.dir / "T-1.json").exists())
+
+    def test_ticket_uses_profile(self):
+        self.write_flows(CUSTOM)
+        text = self.ok("ticket_start", profile="quick")
+        self.assertIn("1. Grill me (skill grilling)", text)
+        self.assertIn("3. Approve (human gate)", text)
+        st = self.state()
+        self.assertEqual(st["profile"], {"id": "quick", "name": "Quick"})
+        self.assertEqual([s["icon"] for s in st["steps"]], ["requirements", "implement", "person"])
+        self.assertTrue(st["project_dir"])
+        # Only 3 steps, and only step 3 is a gate.
+        self.assertTrue(self.call("ticket_step", step=4, status="active")[1])
+        self.assertTrue(self.call("ticket_step", step=1, status="waiting")[1])
+        self.ok("ticket_step", step=3, status="waiting", note="ok?")
+        self.assertEqual(self.state()["status"], "waiting")
+        # A stage ID works in place of the number.
+        self.ok("ticket_step", stage="approve", status="done")
+        self.assertEqual(self.state()["steps"][2]["status"], "done")
+        self.assertTrue(self.call("ticket_step", stage="nope", status="done")[1])
+
+    def test_profile_is_a_snapshot(self):
+        self.write_flows(CUSTOM)
+        self.ok("ticket_start", profile="quick")
+        changed = json.loads(json.dumps(CUSTOM))
+        changed["profiles"]["quick"]["stages"] = ["approve"]
+        self.write_flows(changed)
+        self.ok("ticket_start", title="again")  # no profile: keeps its own
+        self.assertEqual(len(self.state()["steps"]), 3)
+        text, is_error = self.call("ticket_start", profile="review-only")
+        self.assertTrue(is_error)
+        self.assertIn("reset=true", text)
+        self.ok("ticket_start", profile="review-only", reset=True)
+        self.assertEqual(len(self.state()["steps"]), 1)
+
+    def test_default_profile_without_name(self):
+        self.ok("ticket_start")
+        self.assertEqual(self.state()["profile"]["id"], "firmware")
+        self.assertEqual(len(self.state()["steps"]), 10)
+
+
+ICON_NAMES = set(re.findall(r"^    '?([a-z-]+)'?:", (HERE.parent / "gnome-extension" /
+                 "ticket-progress@alonlot.github.io" / "icon-data.js").read_text(), re.M))

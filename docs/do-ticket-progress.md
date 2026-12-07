@@ -1,61 +1,47 @@
-# Add the progress panel to the do-ticket skill
+# The do-ticket skill and the flow profiles
 
-The MCP server only shows what Claude tells it. Claude calls the tools only if the
-skill tells it when. Add the text below to `.claude/skills/do-ticket/SKILL.md`.
+The MCP server only shows what Claude tells it. The skill in
+[skills/do-ticket/SKILL.md](../skills/do-ticket/SKILL.md) tells Claude how to do a ticket
+with a flow profile and when to call the tools.
 
-1. Add the section "Progress panel" after "Rules for all steps".
-2. Add the lines that start with "Panel:" to the steps.
+## Install the skill
 
-The step numbers agree with the do-ticket draft in
-"Do-Ticket Flow: Changes and Agent Definitions". If your skill has other steps,
-change the numbers in the server (`DO_TICKET_STEPS` in `mcp/ticket_progress_mcp.py`).
+Copy it into the repo where Claude does the tickets (the team gets it with the repo):
 
-## Text for SKILL.md
-
-```markdown
-## Progress panel
-The human sees the progress in the GNOME panel. Update it with the
-ticket-progress MCP tools (mcp__ticket-progress__*).
-- At the start of each step: ticket_step with status "active".
-- At the end of each step: ticket_step with status "done" or "failed", with a short note.
-- When you go back to an earlier step (CI fix or hardware fix), set that step to "active".
-  The later steps become pending again. Do them again.
-- When you stop and ask the human for any reason in "When Claude stops and asks":
-  ticket_needs_human with the reason. Then ask in the chat.
-- If a tool says STOP, stop and report. Do not continue alone.
-- After a restart or a context summary: ticket_get, then continue from the saved state.
-- If a ticket-progress tool fails, continue the work. The panel is not a gate.
-- In T3 Code, ticket_start links the ticket to the T3 Code thread by itself. If its result
-  says "no thread link" and you run in T3 Code, give t3_thread_id to ticket_start.
-
-## 1. Requirements
-- Panel: before this step, ticket_start with the ticket ID and title.
-
-## 2. Ticket
-- Panel: ticket_start again with jira_url. ticket_criteria with all criteria, status "open".
-
-## 3. Plan (human gate)
-- Panel: ticket_step 3 "waiting" with the note "Plan is ready. Approve it in the chat."
-- Panel: when the human approves, ticket_step 3 "done".
-
-## 4. Implement
-- Panel: ticket_start again with the branch name.
-
-## 6. Review loop (maximum 3 rounds)
-- Panel: after the verifier and the fixes of each round, ticket_review_round with the round
-  number and the verifier counts (confirmed, rejected, unsure, fixed, blocking_open).
-- Panel: after each round, ticket_criteria with the focus agent result (status and file:line).
-
-## 8. Draft MR and CI (maximum 3 fix pushes)
-- Panel: when you open the draft MR, ticket_ci with status "running" and mr_url.
-- Panel: when the pipeline ends, ticket_ci with "passed" or "failed".
-- Panel: on each push that fixes CI, ticket_ci with fix_push true.
-- Panel: flaky jobs go in the "flaky" list of ticket_ci.
-
-## 10. Hand over (human gate)
-- Panel: ticket_step 10 "waiting" with the note "MR is ready for your review."
-- Panel: after the report, ticket_finish with a summary: what was done, what was not done.
+```bash
+cp -r skills/do-ticket <your repo>/.claude/skills/
 ```
+
+Or into `~/.claude/skills/` for all your repos. If you already have a do-ticket skill,
+compare the two first. The install script does not replace your skill.
+
+## Use it
+
+```
+/do-ticket PROJ-123                        the default profile
+/do-ticket PROJ-123 profile small-change   a named profile
+```
+
+The skill does this:
+
+1. It calls `flow_get` with the profile. The result has the stages in order, and for each
+   stage: the name, the skill, the SKILL.md path, the instructions and the human gate.
+2. It calls `ticket_start` with the profile. The ticket keeps a copy of the stages, so a
+   change in the app does not change a ticket that runs. To use the new stages, start the
+   ticket again with `reset`.
+3. For each stage: `ticket_step` active, the skill of the stage (with the Skill tool, or
+   from the SKILL.md file), the instructions, `waiting` at a human gate, then `done` or
+   `failed` with a note.
+
+The stages, their order and the default profile come from the app (`ticket-progress --flows`).
+The skill does not have stage names in it. So you change the flow in the app, not in the skill.
+
+## Skills that only the user can start
+
+Some skills have `disable-model-invocation: true` in their front matter (the app shows them
+as USER-INVOKED). The Skill tool cannot start them. For a stage with such a skill, Claude
+reads the SKILL.md file at the path of the stage and follows it. So set the SKILL.md file
+in the stage. The app does this when you make the stage from the skill.
 
 ## Permissions
 
@@ -70,5 +56,9 @@ Each MCP tool call asks for permission, unless a rule allows it. Add this rule t
 }
 ```
 
-The tools write only to the state folder. They cannot change code, run commands or
-send data to the network.
+The tools write only to the state folder. `flow_get` reads only flows.json (it gives the
+SKILL.md path, Claude reads the file). The tools cannot change code, run commands or send
+data to the network.
+
+When Claude reads a SKILL.md file that is not in the project, the Read tool can ask for
+permission. Allow it, or put the skills in `.claude/skills` of the project.

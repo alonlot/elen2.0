@@ -9,6 +9,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 import System from 'system';
 
+import {FlowsWindow} from './flows-window.js';
 import {TicketWindow} from './window.js';
 
 export const APP_ID = 'io.github.alonlot.TicketProgress';
@@ -19,11 +20,17 @@ class TicketApp extends Adw.Application {
         super._init({application_id: APP_ID, flags: Gio.ApplicationFlags.HANDLES_COMMAND_LINE});
         this.add_main_option('ticket', 't'.charCodeAt(0), GLib.OptionFlags.NONE, GLib.OptionArg.STRING,
             'Show this ticket', 'ID');
+        this.add_main_option('flows', 'f'.charCodeAt(0), GLib.OptionFlags.OPTIONAL_ARG, GLib.OptionArg.STRING,
+            'Open the flow editor (on this profile, or "stages" for the stage library)', 'PROFILE');
         GLib.set_application_name('Ticket Progress');
 
         const quit = new Gio.SimpleAction({name: 'quit'});
         quit.connect('activate', () => this.quit());
         this.add_action(quit);
+        const flows = new Gio.SimpleAction({name: 'flows'});
+        flows.connect('activate', () => this.openFlows());
+        this.add_action(flows);
+        this.set_accels_for_action('app.flows', ['<Control>l']);
         this.set_accels_for_action('app.quit', ['<Control>q']);
         this.set_accels_for_action('win.refresh', ['F5', '<Control>r']);
         this.set_accels_for_action('win.open-t3', ['<Control>t']);
@@ -34,9 +41,33 @@ class TicketApp extends Adw.Application {
         Gtk.Window.set_default_icon_name(APP_ID);
     }
 
+    openFlows(profile = null) {
+        if (!this._flows) {
+            this._flows = new FlowsWindow(this, () => this._window?.projectDirs() ?? []);
+            this._flows.connect('close-request', () => {
+                this._flows = null;
+                return false;
+            });
+        }
+        if (profile !== null)
+            this._flows.showProfile(profile === 'stages' ? '' : profile);
+        this._flows.present();
+    }
+
     // Called in the first instance, also when a second "ticket-progress --ticket X" starts.
     vfunc_command_line(commandLine) {
-        const ticket = commandLine.get_options_dict().lookup_value('ticket', null)?.unpack() ?? null;
+        const options = commandLine.get_options_dict();
+        const ticket = options.lookup_value('ticket', null)?.unpack() ?? null;
+        const flows = options.lookup_value('flows', null);
+        if (flows !== null) {
+            const profile = flows.unpack();
+            if (!this._window) {
+                this._window = new TicketWindow(this);
+                this._window.present();
+            }
+            this.openFlows(profile || null);
+            return 0;
+        }
         this._window ??= new TicketWindow(this);
         this._window.present();
         if (ticket)

@@ -271,8 +271,17 @@ class TicketIndicator extends PanelMenu.Button {
         box.add_child(top);
         if (ticket.title)
             box.add_child(label(ticket.title, 'tp-title', true));
+        const meta = [];
         if (ticket.branch)
-            box.add_child(row('tp-branch-row', icon('branch', 'muted', 14), label(ticket.branch, 'tp-branch')));
+            meta.push(icon('branch', 'muted', 14), label(ticket.branch, 'tp-branch'));
+        if (ticket.profile?.name) {
+            const flowIcon = icon('steps', 'muted', 14);
+            if (meta.length)
+                flowIcon.style = 'margin-left: 10px;';
+            meta.push(flowIcon, label(str(ticket.profile.name), 'tp-branch'));
+        }
+        if (meta.length)
+            box.add_child(row('tp-branch-row', ...meta));
 
         const links = [
             ['Jira', 'ticket', ticket.jira_url],
@@ -351,7 +360,7 @@ class TicketIndicator extends PanelMenu.Button {
         for (const step of steps(ticket)) {
             const status = stepStatus(step);
             const line = row(`tp-step ${status}`,
-                icon(stepIconName(int(step.n)), status, 18, 'tp-step-icon'),
+                icon(stepIconName(step), status, 18, 'tp-step-icon'),
                 label(`${int(step.n)}. ${str(step.name)}`, 'tp-step-name'));
             if (step.gate)
                 line.add_child(label('HUMAN', 'tp-tag'));

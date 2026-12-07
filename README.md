@@ -4,11 +4,16 @@ A GNOME Shell extension, a desktop app and an MCP server. Claude Code uses the M
 show the progress of a do-ticket run in the GNOME top panel and in the app. When T3 Code runs
 the Claude session, the ticket is linked to its T3 Code thread: one click opens that thread.
 
-- A ring in the panel has one segment for each of the 10 do-ticket steps.
+The stages of the work come from **flow profiles** that you make in the app. Each profile is
+a flow: stages in an order. A stage can use a skill (for example grill-me or a Jira ticket
+skill) that tells Claude how to do it. `/do-ticket PROJ-123 profile small-change` uses the
+profile that you name, and `/do-ticket PROJ-123` uses the default profile.
+
+- A ring in the panel has one segment for each stage of the ticket's profile.
   Green = done, blue = in progress, amber = waiting for you, red = stopped or failed.
   The icon in the ring shows what Claude does now.
-- The panel text shows the ticket ID and `8/10`, or `needs approval`, or `stopped`.
-- Click it to see the steps, the review loop and CI loop counters, the acceptance
+- The panel text shows the ticket ID and `8/10` (stage 8 of 10), or `needs approval`, or `stopped`.
+- Click it to see the stages, the review loop and CI loop counters, the acceptance
   criteria, the Jira and MR links, and the last activity.
 - You get a desktop notification when Claude waits for your approval (plan, hand over),
   when Claude stops and needs you, and when Claude hands over the ticket.
@@ -17,15 +22,50 @@ the Claude session, the ticket is linked to its T3 Code thread: one click opens 
 | --- | --- | --- | --- |
 | ![In progress](docs/screenshots/in-progress.png) | ![Waiting](docs/screenshots/waiting.png) | ![Stopped](docs/screenshots/stopped.png) | ![Handed over](docs/screenshots/handed-over.png) |
 
+## Flow profiles
+
+![Flow profiles](docs/screenshots/flows.png)
+
+Open the flow editor with `ticket-progress --flows`, the "Flows" button in the app, or Ctrl+L.
+
+- **Profiles.** Each profile is one flow. Add, duplicate and delete profiles with the menu.
+  The star shows the **default profile**: the profile that do-ticket uses when you do not
+  name one. The "Use it in Claude" row has the command to copy.
+- **Stages.** Each stage has a name, an icon, a short description, a skill, instructions and
+  a "human gate" switch (Claude stops and waits for your approval).
+- **Order.** Drag a stage by its handle to change the order. The row menu also has
+  "Move up", "Move down" and "Move to top".
+- **Stage from a skill.** "Add stage", then "From skill". The app finds your skills:
+  `~/.claude/skills`, the `.claude/skills` folder of each project that has a ticket, the
+  plugin skills, and the folders that you add. It fills in the name, the description, the
+  SKILL.md path and an icon. You can change all of them.
+- **Library.** A stage is saved once in the library. Many profiles can use it. A change to
+  a stage changes it in all profiles that use it. "Stages" in the sidebar shows the library.
+
+| Drag to reorder | Stage from a skill | Choose a skill |
+| --- | --- | --- |
+| ![Drag](docs/screenshots/flows-drag.png) | ![Stage](docs/screenshots/flows-stage.png) | ![Skills](docs/screenshots/flows-skills.png) |
+
+The profiles are saved in `${XDG_CONFIG_HOME:-~/.config}/ticket-progress/flows.json`. The
+MCP server reads the same file. Until you change something in the app, the server and the
+app use `default-flows.json` (two profiles: "Firmware ticket" with 10 stages and
+"Small change" with 7). Set `TICKET_PROGRESS_FLOWS` to use another file.
+
+When a ticket starts, the server saves a copy of the profile's stages in the ticket. A
+change in the app does not change a ticket that runs. To use the new stages, start the
+ticket again with `reset`.
+
+See [docs/do-ticket-progress.md](docs/do-ticket-progress.md) for the skill.
+
 ## Icons
 
-Each step has its own icon. The icon color shows the step status.
+Each stage has its own icon. You choose it in the stage editor. The icon color shows the stage status.
 
 ![Icon set](docs/screenshots/icons.png)
 
-- The panel shows the icon of the step that runs now, in the middle of the ring
+- The panel shows the icon of the stage that runs now, in the middle of the ring
   (for example the chip during the hardware test).
-- The running step has a spinner. A running pipeline pulses.
+- The running stage has a spinner. A running pipeline pulses.
 - When Claude waits for you or stops, the panel icon pulses. It stops after you open the popup.
 - The icons are in `icon-data.js` as small SVG drawings (24x24, 2 px line). The extension
   makes them in the status color when it runs. They do not depend on the icon theme.
@@ -37,11 +77,12 @@ Each step has its own icon. The icon color shows the step status.
 "Ticket Progress" in the app grid, or `ticket-progress --ticket <ID>` in a terminal. The
 "Open in app" button in the panel popup opens it on that ticket.
 
-- A list of all tickets, and the full progress of one ticket: the time of each step,
+- A list of all tickets, and the full progress of one ticket: the flow profile, the time of each stage,
   each review round (click to expand), CI, acceptance criteria and the full activity log.
 - **Open in T3 Code** (top right, or Ctrl+T) opens the T3 Code thread that runs the ticket.
 - It reads the same state files as the panel and updates live. Light and dark style.
 - One instance: a second `ticket-progress --ticket X` shows ticket X in the open window.
+- The flow editor: see [Flow profiles](#flow-profiles).
 - GTK 4 and libadwaita with GJS, the same as GNOME apps. Ubuntu 24.04 has all of it.
 
 ## Link to the T3 Code thread
@@ -101,7 +142,8 @@ The script:
    and compiles its settings schema.
 2. Installs the app: `~/.local/share/ticket-progress/app`, the launcher
    `~/.local/bin/ticket-progress`, the app-grid entry and the icon.
-3. Copies the MCP server to `~/.local/share/ticket-progress/ticket_progress_mcp.py`.
+3. Copies the MCP server to `~/.local/share/ticket-progress/ticket_progress_mcp.py`, with
+   `default-flows.json` next to it.
 4. Registers the server with Claude Code (user scope):
    `claude mcp add --scope user ticket-progress -- python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py`
 
@@ -111,8 +153,9 @@ Then:
    Then run `gnome-extensions enable ticket-progress@alonlot.github.io`.
 2. See a demo ticket: `python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py demo`.
    Remove it with the "Remove from panel" button.
-3. **Add the text in [docs/do-ticket-progress.md](docs/do-ticket-progress.md) to your
-   do-ticket skill.** Without it, Claude does not know when to call the tools.
+3. **Copy the do-ticket skill to your repo:** `cp -r skills/do-ticket <repo>/.claude/skills/`.
+   Without it, Claude does not use the profiles or call the tools.
+   See [docs/do-ticket-progress.md](docs/do-ticket-progress.md).
 4. Add `"mcp__ticket-progress"` to `permissions.allow` in `.claude/settings.json`.
    Without it, Claude asks for permission on each tool call.
 
@@ -122,8 +165,9 @@ Remove: `./uninstall.sh`.
 
 | Tool | Use in the do-ticket flow |
 | --- | --- |
-| `ticket_start` | Start to show a ticket. Set the title, Jira link and branch. `reset` starts over. Links the T3 Code thread (or give `t3_thread_id`). |
-| `ticket_step` | Set step 1 to 10 to `active`, `done`, `failed`, or `waiting` (only the human gates 3 and 10). Going back to an earlier step sets the later steps to pending again. |
+| `flow_get` | The stages of a flow profile (or the default profile) in order, with the skill, the SKILL.md path, the instructions and the human gates. |
+| `ticket_start` | Start to show a ticket with a flow profile. Set the title, Jira link and branch. `reset` starts over. Links the T3 Code thread (or give `t3_thread_id`). |
+| `ticket_step` | Set a stage (by number or stage ID) to `active`, `done`, `failed`, or `waiting` (only on a human-gate stage). Going back to an earlier stage sets the later stages to pending again. |
 | `ticket_criteria` | The acceptance criteria and their status (`open`, `done`, `partial`, `missing`) with file:line. |
 | `ticket_review_round` | The verifier counts of one review round, and the blocking findings that stay open. |
 | `ticket_ci` | The draft MR link, the pipeline status, the CI fix pushes and the flaky jobs. |
@@ -134,7 +178,7 @@ Remove: `./uninstall.sh`.
 
 ### Limits that the server enforces
 
-The server also enforces the stop rules of the do-ticket flow. This gives a second
+The server also enforces the stop rules of the review and CI loops. This gives a second
 layer after the prompt:
 
 - **Review loop: 3 rounds.** If round 3 ends with a blocking finding, the ticket becomes
@@ -164,8 +208,9 @@ python3 -m unittest discover -s mcp -v
 ```
 
 The tests start the server as a subprocess and send it MCP messages over stdio. They also
-check the tools, the loop limits, the ticket ID check (no path traversal) and the T3 Code
-link (from the environment, from a parent process, dev builds, a new thread).
+check the tools, the flow profiles (default file, own file, bad file, unknown profile, the
+copy of the stages in the ticket), the loop limits, the ticket ID check (no path traversal)
+and the T3 Code link (from the environment, from a parent process, dev builds, a new thread).
 
 ## Known limits
 
@@ -177,5 +222,11 @@ link (from the environment, from a parent process, dev builds, a new thread).
   The extension was tested on GNOME Shell 46 only.
 - The T3 Code link was tested with T3 Code's own link parser and a test link handler, not
   with the T3 Code desktop app itself.
-- The step names are the 10 steps of the do-ticket draft. To change them, edit
-  `DO_TICKET_STEPS` in `mcp/ticket_progress_mcp.py`. The extension shows any step list.
+- The profile tells Claude what to do, but Claude does the work. If Claude skips a stage,
+  the server does not stop it. Only the review and CI limits and the human gates are
+  checked by the server.
+- The flow editor was tested in a headless GNOME Shell 46 with a virtual pointer (click,
+  drag and drop, dialogs). It was not tested on a real desktop with a real mouse.
+- Skill discovery reads only the folders in the list above. Skills that Claude Code finds
+  in other places (for example a managed policy folder) are not shown. Type the skill name
+  by hand, or add the folder.

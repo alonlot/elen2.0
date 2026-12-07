@@ -13,6 +13,13 @@ so the extension can restart and the server can stop without data loss.
 Transport: MCP over stdio (one JSON-RPC 2.0 message per line).
 Python standard library only. Python 3.9 or later.
 
+The steps of a ticket come from a flow profile in
+
+    $XDG_CONFIG_HOME/ticket-progress/flows.json        (default ~/.config/...)
+
+The Ticket Progress app edits that file. When it does not exist, the server uses
+default-flows.json next to this script.
+
 Run as an MCP server:       python3 ticket_progress_mcp.py
 Write a demo ticket:        python3 ticket_progress_mcp.py demo
 """
@@ -31,11 +38,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 SERVER_NAME = "ticket-progress"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 STATE_VERSION = 1
 LATEST_PROTOCOL = "2025-06-18"
 
 # The 10 steps of the do-ticket skill. "gate" = a human must approve.
+# Used only when no flows file can be read.
 DO_TICKET_STEPS = [
     ("Requirements", False),
     ("Ticket", False),
@@ -58,6 +66,8 @@ CI_STATUSES = ("running", "passed", "failed")
 CRITERION_STATUSES = ("open", "done", "partial", "missing")
 LOG_LEVELS = ("info", "warn", "error")
 TICKET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+FLOW_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_STAGES = 30
 
 
 class ToolError(Exception):
@@ -93,7 +103,11 @@ def now() -> float:
     return round(time.time(), 3)
 
 
-def new_ticket(ticket_id: str) -> dict:
+def new_ticket(ticket_id: str, profile_id: str = "", profile: dict | None = None,
+               stages: dict | None = None) -> dict:
+    if profile is None:
+        profile_id, profile, flows = get_profile()
+        stages = flows["stages"]
     t = now()
     return {
         "version": STATE_VERSION,
@@ -107,12 +121,10 @@ def new_ticket(ticket_id: str) -> dict:
         "attention": None,
         "summary": "",
         "finished": None,
+        "profile": {"id": profile_id, "name": profile["name"]},
+        "project_dir": "",
         "current_step": 0,
-        "steps": [
-            {"n": i + 1, "name": name, "gate": gate, "status": "pending",
-             "runs": 0, "note": "", "started": None, "finished": None}
-            for i, (name, gate) in enumerate(DO_TICKET_STEPS)
-        ],
+        "steps": profile_steps(profile, stages),
         "review": {"max_rounds": MAX_REVIEW_ROUNDS, "pass": 0, "rounds": []},
         "ci": {"max_fix_pushes": MAX_CI_FIX_PUSHES, "status": "", "fix_pushes": 0,
                "flaky": []},
@@ -148,9 +160,10 @@ def write_atomic(path: Path, data: dict) -> None:
 
 
 @contextlib.contextmanager
-def locked_ticket(ticket_id: str, create: bool = False):
+def locked_ticket(ticket_id: str, create: bool = False, profile: tuple | None = None):
     """Read, change and write one ticket. A lock file stops two Claude sessions
-    from writing the same ticket at the same time."""
+    from writing the same ticket at the same time. A new ticket gets the steps of
+    `profile` = (id, profile, flows), else of the default profile."""
     path = ticket_path(ticket_id)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = path.parent / f".{ticket_id}.lock"
@@ -160,7 +173,8 @@ def locked_ticket(ticket_id: str, create: bool = False):
         if ticket is None:
             if not create:
                 raise ToolError(f"Ticket {ticket_id} does not exist. Call ticket_start first.")
-            ticket = new_ticket(ticket_id)
+            ticket = (new_ticket(ticket_id, profile[0], profile[1], profile[2]["stages"])
+                      if profile else new_ticket(ticket_id))
         try:
             yield ticket
         except LimitError:
@@ -174,6 +188,122 @@ def save(path: Path, ticket: dict) -> None:
     ticket["status"] = derive_status(ticket)
     ticket["updated"] = now()
     write_atomic(path, ticket)
+
+
+# ----------------------------------------------------------------------------
+# Flow profiles
+# ----------------------------------------------------------------------------
+# A flow profile is an ordered list of stages. A stage has a name, an icon, a
+# description, an optional skill that tells Claude how to do the stage, optional
+# instructions, and "gate" (a human must approve). The app edits the profiles.
+
+def flows_path() -> Path:
+    custom = os.environ.get("TICKET_PROGRESS_FLOWS")
+    if custom:
+        return Path(custom).expanduser()
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "ticket-progress" / "flows.json"
+
+
+def default_flows_path() -> Path:
+    return Path(__file__).resolve().parent / "default-flows.json"
+
+
+def builtin_flows() -> dict:
+    ids = [re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") for name, _ in DO_TICKET_STEPS]
+    return {
+        "default_profile": "do-ticket",
+        "stages": {i: {"name": name, "icon": "", "gate": gate}
+                   for i, (name, gate) in zip(ids, DO_TICKET_STEPS)},
+        "profiles": {"do-ticket": {"name": "Do ticket", "stages": ids}},
+    }
+
+
+def _text(value: Any, limit: int) -> str:
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def normalize_flows(raw: Any) -> dict:
+    """Keep only the valid parts of a flows file. The file is edited by hand or by
+    the app, so a bad stage or profile is dropped, not fatal."""
+    if not isinstance(raw, dict):
+        raise ValueError("not an object")
+    stages = {}
+    for sid, st in (raw.get("stages") or {}).items():
+        if not (isinstance(sid, str) and FLOW_ID_RE.match(sid) and isinstance(st, dict)):
+            continue
+        name = _text(st.get("name"), 80)
+        if not name:
+            continue
+        stages[sid] = {
+            "name": name,
+            "icon": _text(st.get("icon"), 40),
+            "description": _text(st.get("description"), 300),
+            "skill": _text(st.get("skill"), 200),
+            "skill_path": _text(st.get("skill_path"), 1000),
+            "gate": st.get("gate") is True,
+            "instructions": _text(st.get("instructions"), 8000),
+        }
+    profiles = {}
+    for pid, pr in (raw.get("profiles") or {}).items():
+        if not (isinstance(pid, str) and FLOW_ID_RE.match(pid) and isinstance(pr, dict)):
+            continue
+        order = [s for s in (pr.get("stages") or []) if isinstance(s, str) and s in stages]
+        if not order:
+            continue
+        profiles[pid] = {
+            "name": _text(pr.get("name"), 80) or pid,
+            "description": _text(pr.get("description"), 300),
+            "stages": order[:MAX_STAGES],
+        }
+    if not profiles:
+        raise ValueError("no valid profile")
+    default = raw.get("default_profile")
+    if default not in profiles:
+        default = next(iter(profiles))
+    return {"default_profile": default, "stages": stages, "profiles": profiles}
+
+
+def load_flows() -> tuple[dict, str]:
+    """(flows, where they came from). The user file first, then the default file."""
+    problems = []
+    for path in (flows_path(), default_flows_path()):
+        try:
+            with path.open(encoding="utf-8") as f:
+                return normalize_flows(json.load(f)), str(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as e:
+            problems.append(f"{path}: {e}")
+    where = "built-in flow" + (f" ({'; '.join(problems)})" if problems else "")
+    return normalize_flows(builtin_flows()), where
+
+
+def get_profile(profile_id: Any = None) -> tuple[str, dict, dict]:
+    """(profile id, profile, flows). No id = the default profile."""
+    flows, _ = load_flows()
+    if profile_id in (None, ""):
+        profile_id = flows["default_profile"]
+    if not isinstance(profile_id, str) or profile_id not in flows["profiles"]:
+        names = ", ".join(f"{p} ({v['name']})" for p, v in flows["profiles"].items())
+        raise ToolError(f"There is no flow profile {profile_id!r}. Profiles: {names}.")
+    return profile_id, flows["profiles"][profile_id], flows
+
+
+def profile_steps(profile: dict, stages: dict) -> list[dict]:
+    steps = []
+    for i, sid in enumerate(profile["stages"], 1):
+        st = stages[sid]
+        steps.append({"n": i, "stage": sid, "name": st["name"], "icon": st["icon"],
+                      "gate": st["gate"], "skill": st["skill"], "status": "pending",
+                      "runs": 0, "note": "", "started": None, "finished": None})
+    return steps
+
+
+def project_dir() -> str:
+    """The folder of the project that Claude works in (Claude starts this server there)."""
+    folder = find_env("CLAUDE_PROJECT_DIR") or os.getcwd()
+    return folder if os.path.isabs(folder) and len(folder) < 1000 else ""
 
 
 # ----------------------------------------------------------------------------
@@ -342,14 +472,40 @@ def step_line(ticket: dict) -> str:
 # Tools
 # ----------------------------------------------------------------------------
 
+def flow_text(profile_id: str, profile: dict, steps: list[dict]) -> str:
+    lines = [f"Flow profile {profile_id!r} ({profile['name']}), {len(steps)} stages:"]
+    for s in steps:
+        extra = []
+        if s.get("skill"):
+            extra.append(f"skill {s['skill']}")
+        if s.get("gate"):
+            extra.append("human gate")
+        lines.append(f"  {s['n']}. {s['name']}" + (f" ({', '.join(extra)})" if extra else ""))
+    return "\n".join(lines)
+
+
 def tool_ticket_start(args: dict) -> str:
     ticket_id = args.get("ticket_id")
     reset = bool(args.get("reset", False))
+    wanted = args.get("profile")
+    ticket_path(ticket_id)  # check the ID before anything is deleted
+    old = None if reset else read_ticket(ticket_id)
+    if old is not None:
+        old_profile = (old.get("profile") or {}).get("id", "")
+        if wanted and wanted != old_profile:
+            raise ToolError(
+                f"Ticket {ticket_id} already uses the flow profile {old_profile or 'of an old version'!r}. "
+                "To do it again with another profile, call ticket_start with reset=true.")
+        profile = None
+    else:
+        profile = get_profile(wanted)
     if reset:
         with contextlib.suppress(FileNotFoundError):
             ticket_path(ticket_id).unlink()
-    with locked_ticket(ticket_id, create=True) as t:
+    with locked_ticket(ticket_id, create=True, profile=profile) as t:
         fresh = not t["log"]
+        if not t.get("project_dir"):
+            t["project_dir"] = project_dir()
         for key in ("title", "branch"):
             if args.get(key) is not None:
                 t[key] = clean_text(args[key], key, limit=300)
@@ -361,28 +517,57 @@ def tool_ticket_start(args: dict) -> str:
                 raise ToolError("t3_thread_id is not a valid T3 Code thread ID.")
             link_t3(t, detect_t3(thread))
         if fresh:
-            add_log(t, "Ticket started.")
+            add_log(t, f"Ticket started with the flow profile {t['profile']['name']}.")
         else:
             add_log(t, "Ticket details updated.")
+        steps = list(t["steps"])
+        prof = dict(t.get("profile") or {"id": "", "name": "old version"})
     t3 = (read_ticket(ticket_id) or {}).get("t3") or {}
     linked = (f" Linked to T3 Code thread {t3['thread_id']}." if t3.get("thread_id")
               else " Not started by T3 Code: no thread link.")
     return (f"{'Started' if fresh else 'Updated'} ticket {ticket_id}.{linked} "
-            "The GNOME panel shows it now. Call ticket_step when a step starts or ends.")
+            "The GNOME panel shows it now. Call ticket_step with the stage number when a "
+            "stage starts or ends.\n" + flow_text(prof.get("id", ""), prof, steps))
+
+
+def tool_flow_get(args: dict) -> str:
+    profile_id, profile, flows = get_profile(args.get("profile"))
+    _, where = load_flows()
+    out = {
+        "profile": profile_id,
+        "name": profile["name"],
+        "description": profile["description"],
+        "is_default": profile_id == flows["default_profile"],
+        "stages": [],
+        "other_profiles": {p: v["name"] for p, v in flows["profiles"].items() if p != profile_id},
+        "source": where,
+    }
+    for i, sid in enumerate(profile["stages"], 1):
+        st = flows["stages"][sid]
+        out["stages"].append({"n": i, "id": sid, **{k: st[k] for k in (
+            "name", "description", "gate", "skill", "skill_path", "instructions")}})
+    return json.dumps(out, ensure_ascii=False, indent=1)
 
 
 def tool_ticket_step(args: dict) -> str:
     ticket_id = args.get("ticket_id")
-    n = clean_int(args.get("step"), "step", 1, len(DO_TICKET_STEPS))
     status = clean_choice(args.get("status"), "status", STEP_STATUSES)
     note = clean_text(args.get("note"), "note", limit=500)
     extra = ""
     with locked_ticket(ticket_id) as t:
+        stage = args.get("stage")
+        if args.get("step") is None and isinstance(stage, str):
+            match = [s["n"] for s in t["steps"] if s.get("stage") == stage]
+            if not match:
+                raise ToolError(f"This ticket has no stage {stage!r}.")
+            n = match[0]
+        else:
+            n = clean_int(args.get("step"), "step", 1, len(t["steps"]))
         step = t["steps"][n - 1]
         if status == "waiting" and not step["gate"]:
             raise ToolError(
-                f"Step {n} ({step['name']}) is not a human gate. Use ticket_needs_human "
-                "to stop and ask the human.")
+                f"Step {n} ({step['name']}) is not a human gate in this flow profile. "
+                "Use ticket_needs_human to stop and ask the human.")
         if t.get("finished") and status in ("active", "waiting"):
             t["finished"] = None
             t["summary"] = ""
@@ -605,9 +790,10 @@ TOOLS: list[dict] = [
         "name": "ticket_start",
         "description": (
             "Start to show a ticket in the GNOME panel, or change its title, branch or Jira link. "
-            "Call it at the start of do-ticket, before step 1. Call it again when you know the "
-            "branch. reset=true deletes the old progress of this ticket. When T3 Code runs this "
-            "session, the ticket is linked to the T3 Code thread automatically."),
+            "Call it at the start of do-ticket, before stage 1, with the flow profile. The steps of "
+            "the ticket are the stages of that profile; the result lists them. Call it again when "
+            "you know the branch. reset=true deletes the old progress of this ticket. When T3 Code "
+            "runs this session, the ticket is linked to the T3 Code thread automatically."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -616,6 +802,9 @@ TOOLS: list[dict] = [
                 "jira_url": {"type": "string", "description": "Link to the Jira ticket (https)."},
                 "branch": {"type": "string", "description": "Git branch name."},
                 "reset": {"type": "boolean", "description": "Delete old progress first."},
+                "profile": {"type": "string",
+                            "description": "The flow profile ID (see flow_get). Empty = the "
+                                           "default profile. A ticket keeps its profile."},
                 "t3_thread_id": {"type": "string",
                                  "description": "Only if the automatic link fails: the T3 Code "
                                                 "thread ID that runs this session."},
@@ -627,30 +816,31 @@ TOOLS: list[dict] = [
     {
         "name": "ticket_step",
         "description": (
-            "Set the status of one do-ticket step (1 to 10): 1 Requirements, 2 Ticket, "
-            "3 Plan (human gate), 4 Implement, 5 Cheap checks, 6 Review loop, 7 Final checks, "
-            "8 Draft MR and CI, 9 Hardware test, 10 Hand over (human gate). "
-            "Set 'active' when a step starts and 'done' or 'failed' when it ends. "
-            "Use 'waiting' only on steps 3 and 10 when you wait for the human. "
-            "When you go back to an earlier step (for example a CI fix goes back to step 5), "
-            "set that step to 'active': the later steps become pending again."),
+            "Set the status of one step of the ticket. The steps are the stages of the flow profile "
+            "of the ticket, numbered from 1 (see the ticket_start result or flow_get). Give the "
+            "number in 'step', or the stage ID in 'stage'. "
+            "Set 'active' when a stage starts and 'done' or 'failed' when it ends. "
+            "Use 'waiting' only on a human-gate stage when you wait for the human. "
+            "When you go back to an earlier stage (for example a CI fix goes back to the cheap "
+            "checks), set that stage to 'active': the later stages become pending again."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "ticket_id": TICKET_ID,
-                "step": {"type": "integer", "minimum": 1, "maximum": 10},
+                "step": {"type": "integer", "minimum": 1, "maximum": MAX_STAGES},
+                "stage": {"type": "string", "description": "The stage ID, instead of 'step'."},
                 "status": {"type": "string", "enum": list(STEP_STATUSES)},
                 "note": {"type": "string",
                          "description": "One short line, for example 'build ok, 2 tests added'."},
             },
-            "required": ["ticket_id", "step", "status"],
+            "required": ["ticket_id", "status"],
         },
         "fn": tool_ticket_step,
     },
     {
         "name": "ticket_criteria",
         "description": (
-            "Replace the list of acceptance criteria of the ticket. Call it in step 2 after you "
+            "Replace the list of acceptance criteria of the ticket. Call it after you "
             "write the criteria into Jira (status 'open'), and again after each review round "
             "with the focus agent result (done, partial or missing, with file:line)."),
         "inputSchema": {
@@ -704,7 +894,7 @@ TOOLS: list[dict] = [
     {
         "name": "ticket_ci",
         "description": (
-            "Record the draft MR and the pipeline state in step 8. Give mr_url when you open "
+            "Record the draft MR and the pipeline state. Give mr_url when you open "
             "the draft MR. Set fix_push=true on each push that fixes a CI failure (limit 3). "
             "Give flaky job names when a job failed and then passed with no code change."),
         "inputSchema": {
@@ -728,7 +918,7 @@ TOOLS: list[dict] = [
             "Show in the panel that you stopped and need the human: a limit is reached, the "
             "same finding came back, a test or CI file looks wrong, the hook blocked an edit, "
             "a hardware test needs a forbidden action, or the bench is in the wrong state. "
-            "The human gets a desktop notification. For the plan and hand-over approvals, "
+            "The human gets a desktop notification. For the approval at a human-gate stage, "
             "use ticket_step with status 'waiting' instead."),
         "inputSchema": {
             "type": "object",
@@ -758,8 +948,8 @@ TOOLS: list[dict] = [
     {
         "name": "ticket_finish",
         "description": (
-            "Mark the ticket as handed over to the human at the end of step 10, after the MR "
-            "is marked as ready. Give a short summary: what was done and what was not done."),
+            "Mark the ticket as handed over to the human at the end of the last stage. "
+            "Give a short summary: what was done and what was not done."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -769,6 +959,19 @@ TOOLS: list[dict] = [
             "required": ["ticket_id", "summary"],
         },
         "fn": tool_ticket_finish,
+    },
+    {
+        "name": "flow_get",
+        "description": (
+            "Read a flow profile: the stages of the do-ticket flow in order. Each stage has a "
+            "name, a description, a skill that tells you how to do it, instructions, and 'gate' "
+            "(a human must approve). Give no profile to get the default profile. The human edits "
+            "the profiles in the Ticket Progress app."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"profile": {"type": "string", "description": "Profile ID."}},
+        },
+        "fn": tool_flow_get,
     },
     {
         "name": "ticket_get",
@@ -824,8 +1027,9 @@ def handle(msg: dict) -> dict | None:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
-                "Shows the progress of a do-ticket run in the GNOME top panel. "
-                "Call ticket_start first, then ticket_step at the start and end of each step."),
+                "Shows the progress of a do-ticket run in the GNOME top panel and gives the flow "
+                "profiles (the stages to do, in order). Call flow_get, then ticket_start with the "
+                "profile, then ticket_step at the start and end of each stage."),
         })
     if method == "ping":
         return ok({})
@@ -882,7 +1086,7 @@ def demo(ticket_id: str = "DEMO-42") -> None:
         text, is_error = call_tool(name, {"ticket_id": ticket_id, **args})
         print(("ERROR: " if is_error else "") + text)
 
-    run("ticket_start", title="UART DMA drops bytes at 921600 baud", reset=True,
+    run("ticket_start", title="UART DMA drops bytes at 921600 baud", reset=True, profile="firmware",
         jira_url="https://jira.example.com/browse/DEMO-42", branch="fix/DEMO-42-uart-dma")
     for n in (1, 2):
         run("ticket_step", step=n, status="active")

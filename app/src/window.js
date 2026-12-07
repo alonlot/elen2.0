@@ -5,18 +5,15 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
-import Pango from 'gi://Pango';
 
-import {STATUS_HEX, svg} from './icon-data.js';
+import {STATUS_HEX} from './icon-data.js';
 import {
     CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, int, liveIcon, pickTicket, shortThreadId,
     statusIconName, statusOf, stepIconName, stepStatus, steps, str,
 } from './model.js';
 import {TicketStore, defaultStateDir} from './store.js';
 import {openThread, threadOf} from './t3.js';
-
-const encoder = new TextEncoder();
-const iconCache = new Map();
+import {gicon, hbox, img, lbl} from './ui.js';
 
 const CSS = `
 .tp-chip { border-radius: 99px; padding: 3px 12px 3px 8px; font-weight: bold; font-size: 0.85em; color: #10131a; }
@@ -50,47 +47,6 @@ const CSS = `
 progressbar.tp-progress trough { min-height: 8px; border-radius: 4px; }
 progressbar.tp-progress progress { min-height: 8px; border-radius: 4px; background: ${STATUS_HEX.done}; }
 `;
-
-// Light grey is too faint on a light background: use a darker grey there.
-function hexOf(color) {
-    if (color === 'muted' && !Adw.StyleManager.get_default().dark)
-        return '#6b7380';
-    if (color === 'white' && !Adw.StyleManager.get_default().dark)
-        return '#ffffff';
-    return STATUS_HEX[color] ?? color;
-}
-
-function gicon(name, color) {
-    const hex = hexOf(color);
-    const key = `${name}:${hex}`;
-    let icon = iconCache.get(key);
-    if (!icon) {
-        icon = Gio.BytesIcon.new(new GLib.Bytes(encoder.encode(svg(name, hex))));
-        iconCache.set(key, icon);
-    }
-    return icon;
-}
-
-function img(name, color, size = 16) {
-    return new Gtk.Image({gicon: gicon(name, color), pixel_size: size, valign: Gtk.Align.CENTER});
-}
-
-function lbl(text, classes = [], opts = {}) {
-    const l = new Gtk.Label({
-        label: str(text), xalign: 0, css_classes: classes,
-        wrap: !!opts.wrap, wrap_mode: Pango.WrapMode.WORD_CHAR,
-        ellipsize: opts.wrap ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.END,
-        selectable: !!opts.selectable, hexpand: !!opts.hexpand,
-    });
-    return l;
-}
-
-function hbox(spacing, ...children) {
-    const box = new Gtk.Box({spacing, valign: Gtk.Align.CENTER});
-    for (const c of children)
-        box.append(c);
-    return box;
-}
 
 function duration(start, end) {
     if (!start)
@@ -135,10 +91,14 @@ class TicketWindow extends Adw.ApplicationWindow {
         const sideView = new Adw.ToolbarView();
         const sideHeader = new Adw.HeaderBar();
         const menu = new Gio.Menu();
+        menu.append('Flows', 'app.flows');
         menu.append('Refresh', 'win.refresh');
         menu.append('Quit', 'app.quit');
         sideHeader.pack_end(new Gtk.MenuButton({icon_name: 'open-menu-symbolic', menu_model: menu,
             tooltip_text: 'Menu'}));
+        const flows = new Gtk.Button({child: hbox(6, img('steps', 'muted', 16), lbl('Flows')),
+            tooltip_text: 'Edit the flow profiles (Ctrl+L)', action_name: 'app.flows'});
+        sideHeader.pack_start(flows);
         sideView.add_top_bar(sideHeader);
         this._list = new Gtk.ListBox({css_classes: ['navigation-sidebar']});
         this._list.connect('row-selected', (_l, row) => {
@@ -212,6 +172,11 @@ class TicketWindow extends Adw.ApplicationWindow {
         this._store?.destroy();
         const dir = GLib.getenv('TICKET_PROGRESS_DIR') || defaultStateDir();
         this._store = new TicketStore(dir, tickets => this._onTickets(tickets));
+    }
+
+    // The project folders of the tickets: the flow editor looks for project skills there.
+    projectDirs() {
+        return [...new Set(this._tickets.map(t => t.project_dir).filter(d => typeof d === 'string' && d.startsWith('/')))];
     }
 
     selectTicket(id) {
@@ -327,8 +292,17 @@ class TicketWindow extends Adw.ApplicationWindow {
         texts.append(hbox(12, lbl(ticket.id, ['title-1']), chip));
         if (ticket.title)
             texts.append(lbl(ticket.title, ['title-4'], {wrap: true}));
+        const meta = hbox(6);
         if (ticket.branch)
-            texts.append(hbox(6, img('branch', 'muted', 14), lbl(ticket.branch, ['tp-mono', 'dim-label'], {selectable: true})));
+            meta.append(hbox(6, img('branch', 'muted', 14), lbl(ticket.branch, ['tp-mono', 'dim-label'], {selectable: true})));
+        if (ticket.profile?.name) {
+            const flow = hbox(6, img('steps', 'muted', 14), lbl(`Flow: ${str(ticket.profile.name)}`, ['dim-label']));
+            flow.margin_start = ticket.branch ? 12 : 0;
+            flow.tooltip_text = `Flow profile "${str(ticket.profile.id)}"`;
+            meta.append(flow);
+        }
+        if (meta.get_first_child())
+            texts.append(meta);
         top.append(texts);
         box.append(top);
 
@@ -385,7 +359,7 @@ class TicketWindow extends Adw.ApplicationWindow {
             });
             if (status !== 'pending')
                 row.add_css_class(`tp-step-${status}`);
-            row.add_prefix(img(stepIconName(int(step.n)), status, 26));
+            row.add_prefix(img(stepIconName(step), status, 26));
             if (step.gate) {
                 const tag = lbl('HUMAN', ['tp-tag']);
                 tag.valign = Gtk.Align.CENTER;

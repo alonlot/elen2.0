@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Remove the Ticket Progress extension, app and MCP server. The ticket state files stay
-# in ${XDG_STATE_HOME:-$HOME/.local/state}/ticket-progress (delete them by hand if you want).
+# in ${XDG_STATE_HOME:-$HOME/.local/state}/ticket-progress and your flow profiles stay in
+# ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows.json (delete them by hand if you want).
 set -uo pipefail
 UUID="ticket-progress@alonlot.github.io"
 gnome-extensions disable "$UUID" 2>/dev/null || true
