@@ -1,7 +1,6 @@
 // The "Marketplace" tab of the Flows window: browse, read, install and share flows, stages
 // and skills. The HTTP and install code is in market.js.
 import Adw from 'gi://Adw?version=1';
-import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
@@ -417,9 +416,9 @@ class MarketView extends Adw.Bin {
             if (counts[id] !== undefined)
                 row._sub.label = plural(counts[id], id);
             else if (id === 'mine')
-                row._sub.label = this._cfg.token ? 'What you shared' : 'Share your flows';
+                row._sub.label = this._cfg.user ? 'What you shared' : 'Share your flows';
             else if (id === 'account')
-                row._sub.label = this._cfg.token ? `Signed in: ${this._cfg.user || 'yes'}` : 'Not signed in';
+                row._sub.label = this._cfg.user ? `Name: ${this._cfg.user}` : 'No name set';
             else
                 row._sub.label = this._info ? '' : 'Not connected';
         }
@@ -806,9 +805,9 @@ class MarketView extends Adw.Bin {
     _minePage() {
         const {page: p, body, header} = page('My uploads');
         this._reloadButton(header);
-        if (!this._cfg.token) {
+        if (!this._cfg.user) {
             const status = new Adw.StatusPage({icon_name: 'system-users-symbolic', title: 'Share your flows',
-                description: 'Make an account on the marketplace. Then you can share flows, stages and skills.'});
+                description: 'Set your name (Account). Then you can share flows, stages and skills.'});
             status.set_child(button('key', 'Account', () => this.show('account'), ['pill', 'suggested-action']));
             body.append(status);
             return p;
@@ -870,10 +869,10 @@ class MarketView extends Adw.Bin {
     }
 
     _canShare(parent) {
-        if (this._client && this._cfg.token)
+        if (this._client && this._cfg.user)
             return true;
-        const d = new Adw.AlertDialog({heading: 'Make an account first',
-            body: 'To share, you need an account on the marketplace (Marketplace tab, Account).'});
+        const d = new Adw.AlertDialog({heading: 'Set your name first',
+            body: 'Your uploads show your name. Set it in the Marketplace tab, Account.'});
         d.add_response('cancel', 'Cancel');
         d.add_response('account', 'Account');
         d.set_response_appearance('account', Adw.ResponseAppearance.SUGGESTED);
@@ -934,104 +933,46 @@ class MarketView extends Adw.Bin {
                 return;
             }
             if (url !== this._cfg.url) {
-                const signedIn = !!this._cfg.token;
-                this._cfg = {url, user: '', token: ''};
+                this._cfg = {...this._cfg, url};
                 M.saveConfig(this._cfg);
                 this._makeClient();
-                if (signedIn)
-                    this.toast('New server: you are signed out. Sign in on this server.');
             }
             this.reload();
         });
         server.add(address);
         if (this._info) {
-            const mode = {open: 'anyone can make an account', invite: 'an invite code is necessary',
-                closed: 'only the admin makes accounts'}[this._info.registration] ?? this._info.registration;
             const st = new Adw.ActionRow({title: esc(this._info.name),
-                subtitle: esc(`Connected · version ${this._info.server_version} · accounts: ${mode}`)});
+                subtitle: esc(`Connected · version ${this._info.server_version}`)});
             st.add_prefix(img('check', 'done', 24));
             server.add(st);
         } else {
             server.add(noteRow('Not connected', this._infoError || 'No server address.', 'warn', 'failed'));
         }
-        if (this._client && M.isInsecure(this._client.url)) {
-            server.add(noteRow('No encryption', 'This address uses http. Your token goes over the network as plain text. ' +
-                'For a shared server, use https.', 'lock', 'waiting'));
-        }
         body.append(server);
 
-        const acc = new Adw.PreferencesGroup({title: 'Account',
-            description: `Your token is saved in ${esc(tilde(M.configPath()))}. Only you can read this file.`});
-        if (this._cfg.token) {
-            const row = new Adw.ActionRow({title: esc(`Signed in as ${this._cfg.user || '?'}`), subtitle: 'You can share flows, stages and skills.'});
-            row.add_prefix(img('person', 'active', 26));
-            row.add_suffix(button('copy', 'Copy token', () => {
-                this.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(this._cfg.token));
-                this.toast('Token copied. Keep it secret.');
-            }));
-            row.add_suffix(button('external', 'Sign out', () => this._signOut()));
-            acc.add(row);
-            body.append(acc);
-            return p;
-        }
-        const reg = this._info?.registration;
-        if (reg && reg !== 'closed') {
-            const name = new Adw.EntryRow({title: 'User name (a-z, 0-9 and -)'});
-            acc.add(name);
-            let invite = null;
-            if (reg === 'invite') {
-                invite = new Adw.PasswordEntryRow({title: 'Invite code'});
-                acc.add(invite);
-            }
-            const make = new Adw.ActionRow({title: 'Make an account', subtitle: 'The server gives you a token. The app saves it.'});
-            make.add_suffix(button('plus', 'Make account', async () => {
-                try {
-                    const res = await this._client.register(name.text.trim().toLowerCase(), invite?.text ?? '');
-                    this._cfg = {...this._cfg, user: res.name, token: res.token};
-                    M.saveConfig(this._cfg);
-                    this._makeClient();
-                    this.toast(`Welcome, ${res.name}. You can share now.`);
-                    this.reload();
-                } catch (e) {
-                    this.toast(e.message);
-                }
-            }, ['suggested-action']));
-            acc.add(make);
-        }
-        const tok = new Adw.PasswordEntryRow({title: 'Or paste a token from the admin', show_apply_button: true});
-        tok.connect('apply', async () => {
-            const test = new M.MarketClient({url: this._cfg.url, token: tok.text.trim()});
-            try {
-                const me = await test.me();
-                this._cfg = {...this._cfg, user: me.name, token: tok.text.trim()};
-                M.saveConfig(this._cfg);
-                this._makeClient();
-                this.toast(`Signed in as ${me.name}`);
-                this.reload();
-            } catch (e) {
-                this.toast(e.message);
-            }
-        });
-        acc.add(tok);
-        body.append(acc);
-        return p;
-    }
-
-    _signOut() {
-        const d = new Adw.AlertDialog({heading: 'Sign out?',
-            body: 'The app forgets your token. Copy it first if you want to sign in again. ' +
-                'Else the admin can give you a new token (user-token).'});
-        d.add_response('cancel', 'Cancel');
-        d.add_response('out', 'Sign out');
-        d.set_response_appearance('out', Adw.ResponseAppearance.DESTRUCTIVE);
-        d.connect('response', (_d, r) => {
-            if (r !== 'out')
+        const acc = new Adw.PreferencesGroup({title: 'Your name',
+            description: 'Your uploads show this name. There is no password: only your name. ' +
+                `It is saved in ${esc(tilde(M.configPath()))}.`});
+        const name = new Adw.EntryRow({title: 'Name (a-z, 0-9 and -)', show_apply_button: true,
+            text: this._cfg.user || M.cleanUser(GLib.get_user_name())});
+        name.connect('apply', () => {
+            const user = M.cleanUser(name.text);
+            if (!user) {
+                this.toast('A name has 1 to 64 characters: a-z, 0-9 and -.');
                 return;
-            this._cfg = {url: this._cfg.url, user: '', token: ''};
+            }
+            this._cfg = {...this._cfg, user};
             M.saveConfig(this._cfg);
             this._makeClient();
+            this.toast(`Your name is ${user}. You can share now.`);
             this.reload();
         });
-        this._present(d);
+        acc.add(name);
+        if (!this._cfg.user)
+            acc.add(noteRow('No name set', 'Press Enter or the check button to save the name.', 'person', 'waiting'));
+        acc.add(noteRow('No passwords', 'All people who can reach the server can upload with any name, also ' +
+            'with your name. Read the content of an item before you install it.', 'lock', 'waiting'));
+        body.append(acc);
+        return p;
     }
 });

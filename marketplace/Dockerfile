@@ -1,7 +1,7 @@
 # Ticket Progress marketplace server. Python standard library only.
 #   docker build -t ticket-progress-marketplace marketplace/
-#   docker run -d -p 8787:8787 -v tpm-data:/data -e MARKETPLACE_REGISTRATION=invite \
-#     -e MARKETPLACE_INVITE_CODE=<code> ticket-progress-marketplace
+#   docker run -d -p 8787:8787 -v tpm-data:/data ticket-progress-marketplace
+# There are no passwords. Publish the port only on a network that you trust.
 FROM python:3.12-slim
 RUN useradd --system --uid 10001 market && mkdir /data && chown market /data
 WORKDIR /app

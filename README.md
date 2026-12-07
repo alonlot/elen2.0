@@ -119,8 +119,8 @@ in the app, or Ctrl+M. The server is a separate program in [marketplace/](market
   version, and the skills that the item needs. A skill that is only on your computer has a
   "Share it first" button. For a skill, the app shows each file that it sends. Hidden files
   (for example `.env`) and links are not sent.
-- **Account:** set the server address, then "Make account" (or paste a token from the
-  admin). The token is saved in `~/.config/ticket-progress/marketplace.json` (mode 0600).
+- **Account:** set the server address and your name. There is no password and no token:
+  the name is the user. It is saved in `~/.config/ticket-progress/marketplace.json`.
 
 | A flow before the install | The install question | Share a flow |
 | --- | --- | --- |
@@ -130,9 +130,10 @@ in the app, or Ctrl+M. The server is a separate program in [marketplace/](market
 permissions. A bad upload can make Claude do bad things. Read it before you install it, and
 install from people that you trust. The app checks the SHA-256 of each version and the file
 paths of each skill again (no files outside the skill folder, no exec bit). This shows that
-the content did not change after the upload. It does not show that the content is safe. For
-a team server, use invite or closed registration and HTTPS: see
-[marketplace/README.md](marketplace/README.md).
+the content did not change after the upload. It does not show that the content is safe.
+There are no passwords: all people who can reach the server can upload with any name, also
+yours, and can add a new version to your item. Run the server only on a network that you
+trust. See [marketplace/README.md](marketplace/README.md).
 
 ## Icons
 

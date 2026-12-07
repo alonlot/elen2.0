@@ -38,7 +38,7 @@ export class MarketError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Account file: {url, user, token}. Mode 0600, because it has the token.
+// Account file: {url, user}. There is no password or token: the user is only a name.
 // ---------------------------------------------------------------------------
 export function configPath() {
     return GLib.getenv('TICKET_PROGRESS_MARKET_CONFIG') ||
@@ -55,15 +55,14 @@ export function loadConfig() {
     return {
         url: typeof raw.url === 'string' && raw.url ? raw.url : DEFAULT_URL,
         user: typeof raw.user === 'string' ? raw.user : '',
-        token: typeof raw.token === 'string' ? raw.token : '',
     };
 }
 
 export function saveConfig(cfg) {
     const path = configPath();
     GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o700);
-    const json = `${JSON.stringify({url: cfg.url, user: cfg.user, token: cfg.token}, null, 1)}\n`;
-    GLib.file_set_contents_full(path, encoder.encode(json), GLib.FileSetContentsFlags.CONSISTENT, 0o600);
+    const json = `${JSON.stringify({url: cfg.url, user: cfg.user}, null, 1)}\n`;
+    GLib.file_set_contents_full(path, encoder.encode(json), GLib.FileSetContentsFlags.CONSISTENT, 0o644);
 }
 
 // "HTTP://Host:8787/" -> "http://host:8787". Throws for an address that is not http(s).
@@ -83,7 +82,7 @@ export function normalizeUrl(url) {
     return `${scheme}://${parsed.get_host().toLowerCase()}${port}${path}`;
 }
 
-// The token is sent as plain text over http to a host that is not this computer.
+// http to a host that is not this computer: no encryption.
 export function isInsecure(url) {
     try {
         const parsed = GLib.Uri.parse(url, GLib.UriFlags.NONE);
@@ -92,6 +91,13 @@ export function isInsecure(url) {
     } catch {
         return false;
     }
+}
+
+// A user name: 1 to 64 characters, a-z, 0-9 and '-'. "" when it is not valid.
+export const USER_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export function cleanUser(name) {
+    const n = String(name ?? '').trim().toLowerCase();
+    return USER_RE.test(n) ? n : '';
 }
 
 export function sha256(textIn) {
@@ -104,7 +110,7 @@ export function sha256(textIn) {
 export class MarketClient {
     constructor(cfg) {
         this.url = normalizeUrl(cfg.url);
-        this.token = cfg.token ?? '';
+        this.user = cleanUser(cfg.user);
         this._session = new Soup.Session({timeout: 30, user_agent: 'TicketProgress-app/1'});
     }
 
@@ -113,9 +119,9 @@ export class MarketClient {
         if (!msg)
             throw new MarketError(0, `The server address is not valid: ${this.url}`);
         if (auth) {
-            if (!this.token)
-                throw new MarketError(401, 'Make an account first (Marketplace, Account).');
-            msg.get_request_headers().append('Authorization', `Bearer ${this.token}`);
+            if (!this.user)
+                throw new MarketError(401, 'Set your name first (Marketplace, Account).');
+            msg.get_request_headers().append('X-User', this.user);
         }
         if (body !== null)
             msg.set_request_body_from_bytes('application/json', new GLib.Bytes(encoder.encode(JSON.stringify(body))));
@@ -161,10 +167,6 @@ export class MarketClient {
         checkTypeName(type, name);
         const v = await this._call('GET', `/items/${type}/${name}/versions/${Number(version)}${download ? '?download=1' : ''}`);
         return verifyVersion(v, type, name, expectSha);
-    }
-
-    register(name, inviteCode = '') {
-        return this._call('POST', '/register', {body: {name, invite_code: inviteCode}});
     }
 
     me() {

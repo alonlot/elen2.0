@@ -5,20 +5,22 @@ People share flow profiles, stages and Claude Code skills here. The Ticket Progr
 the client (the "Marketplace" tab of the Flows window). Python standard library only.
 
 Start:     python3 marketplace_server.py serve --host 0.0.0.0 --port 8787
-Account:   python3 marketplace_server.py user-add alice        (prints the token one time)
 Help:      python3 marketplace_server.py --help
 
+There are no passwords and no tokens. A user is only a name: the client sends it in the
+header "X-User: <name>". The first upload with a name makes the user. Anyone who can reach
+the server can use any name, so use it only on a network that you trust.
+
 HTTP API (JSON). All paths start with /api/v1.
-  GET    /info                                  server name, registration mode, counts, limits
-  POST   /register      {name, invite_code}     make an account; the token is returned one time
-  GET    /me                                    your account and your items          (token)
+  GET    /info                                  server name, counts, limits
+  GET    /me                                    your items                               (name)
   GET    /items?type=&q=&owner=&sort=&limit=&offset=
   GET    /items/<type>/<name>                   the item, its versions and the latest content
   GET    /items/<type>/<name>/versions/<n>      one version; ?download=1 counts an install
-  PUT    /items/<type>/<name>[?dry_run=1]       {content, notes}: upload a new version  (token)
-  DELETE /items/<type>/<name>                   hide your item                          (token)
+  PUT    /items/<type>/<name>[?dry_run=1]       {content, notes}: upload a new version  (name)
+  DELETE /items/<type>/<name>                   hide your item                           (name)
 
-<type> is flow, stage or skill. A token goes in the header "Authorization: Bearer <token>".
+<type> is flow, stage or skill.
 
 The server keeps each version. A version does not change after the upload. Its SHA-256 is
 over the exact JSON text in "content_json", so a client can check what it gets. When a stage
@@ -30,12 +32,10 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import hmac
 import ipaddress
 import json
 import os
 import re
-import secrets
 import sqlite3
 import ssl
 import sys
@@ -60,11 +60,11 @@ MAX_SKILL_FILE = 512 * 1024
 MAX_SKILL_TOTAL = 2 * 1024 * 1024
 MAX_PATH_DEPTH = 6
 MAX_STAGES = 30
-REGISTRATION_MODES = ("open", "invite", "closed")
+USER_HEADER = "X-User"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL,
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL,
   created REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL,
@@ -260,10 +260,6 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
 # ---------------------------------------------------------------------------
 # Storage
 # ---------------------------------------------------------------------------
@@ -289,10 +285,6 @@ def init_db(path: Path) -> None:
         db.executescript(SCHEMA)
     finally:
         db.close()
-    try:
-        os.chmod(path, 0o600)    # it has the token hashes
-    except OSError:
-        pass
 
 
 SUMMARY_SQL = """
@@ -311,10 +303,6 @@ def summary(row) -> dict:
     if row["removed"]:
         out["removed"] = True
     return out
-
-
-def make_token() -> str:
-    return "tpm_" + secrets.token_urlsafe(32)
 
 
 # ---------------------------------------------------------------------------
@@ -340,40 +328,40 @@ class RateLimit:
 
 
 class Marketplace:
-    def __init__(self, db_path: Path, name: str = "Ticket Progress marketplace",
-                 registration: str = "open", invite_code: str = "",
-                 register_limit: int = 10, write_limit: int = 60):
-        if registration not in REGISTRATION_MODES:
-            raise ValueError(f"registration must be one of {REGISTRATION_MODES}")
-        if registration == "invite" and not invite_code:
-            raise ValueError("registration 'invite' needs an invite code")
+    def __init__(self, db_path: Path, name: str = "Ticket Progress marketplace", write_limit: int = 60):
         self.db_path = db_path
         self.name = name
-        self.registration = registration
-        self.invite_code = invite_code
-        self.register_limit = register_limit    # per client address and hour
-        self.write_limit = write_limit          # uploads and deletes per account and 10 minutes
+        self.write_limit = write_limit          # uploads and deletes per client address and 10 minutes
         self.limits = RateLimit()
         init_db(db_path)
+        with closing(self.db()) as db:
+            # A database from version 1.0 has a token column. Users have no tokens now.
+            cols = [r["name"] for r in db.execute("PRAGMA table_info(users)")]
+            self._old_token_column = "token_hash" in cols
 
     # ---- helpers ----
     def db(self) -> sqlite3.Connection:
         return connect(self.db_path)
 
-    def user_for(self, db, auth_header: str | None):
-        if not auth_header or not auth_header.startswith("Bearer "):
-            return None
-        row = db.execute("SELECT * FROM users WHERE token_hash = ?",
-                         (token_hash(auth_header[7:].strip()),)).fetchone()
-        if not row or row["disabled"]:
-            return None
-        return row
+    @staticmethod
+    def user_name(header: str | None) -> str:
+        name = (header or "").strip().lower()
+        if not name:
+            raise ApiError(401, "Your name is necessary. Set it in the app: Marketplace, Account.")
+        if not NAME_RE.match(name):
+            raise ApiError(400, "A user name has 1 to 64 characters: a-z, 0-9 and '-'.")
+        return name
 
-    def need_user(self, db, auth_header):
-        user = self.user_for(db, auth_header)
-        if not user:
-            raise ApiError(401, "A valid token is necessary. Make an account in the app first.")
-        return user
+    def need_user(self, db, header: str | None):
+        """The user with this name. A new name makes a new user (no password)."""
+        name = self.user_name(header)
+        row = db.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
+        if not row:
+            self.add_user(name, db)
+            row = db.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
+        if row["disabled"]:
+            raise ApiError(403, f"The admin stopped the user {name!r}.")
+        return row
 
     @staticmethod
     def check_type_name(type_: str, name: str) -> None:
@@ -421,41 +409,31 @@ class Marketplace:
             for row in db.execute("SELECT type, COUNT(*) AS n FROM items WHERE removed = 0 GROUP BY type"):
                 counts[row["type"]] = row["n"]
         return {"name": self.name, "server_version": SERVER_VERSION, "api": 1,
-                "registration": self.registration, "counts": counts,
+                "users": "name", "counts": counts,
                 "limits": {"skill_files": MAX_SKILL_FILES, "skill_file_bytes": MAX_SKILL_FILE,
                            "skill_bytes": MAX_SKILL_TOTAL, "stages": MAX_STAGES}}
 
-    def register(self, body: dict, client: str) -> dict:
-        if self.registration == "closed":
-            raise ApiError(403, "This marketplace does not take new accounts. Ask its admin for a token.")
-        self.limits.check(f"register:{client}", self.register_limit, 3600)
-        name = text(body.get("name"), "name", 64, required=True).lower()
-        if not NAME_RE.match(name):
-            raise ApiError(400, "A user name has 1 to 64 characters: a-z, 0-9 and '-'.")
-        if self.registration == "invite":
-            code = body.get("invite_code")
-            if not isinstance(code, str) or not hmac.compare_digest(code.encode(), self.invite_code.encode()):
-                raise ApiError(403, "The invite code is not correct.")
-        return self.add_user(name)
-
-    def add_user(self, name: str) -> dict:
-        token = make_token()
-        db = self.db()
+    def add_user(self, name: str, db=None) -> None:
+        """Make a user. Nothing happens if the user exists."""
+        own = db is None
+        db = db or self.db()
         try:
-            db.execute("INSERT INTO users (name, token_hash, created) VALUES (?, ?, ?)",
-                       (name, token_hash(token), time.time()))
-        except sqlite3.IntegrityError:
-            raise ApiError(409, f"The user name {name!r} is taken.") from None
+            if self._old_token_column:
+                db.execute("INSERT OR IGNORE INTO users (name, token_hash, created) VALUES (?, ?, ?)",
+                           (name, f"no-token:{name}", time.time()))
+            else:
+                db.execute("INSERT OR IGNORE INTO users (name, created) VALUES (?, ?)", (name, time.time()))
         finally:
-            db.close()
-        return {"name": name, "token": token}
+            if own:
+                db.close()
 
-    def me(self, auth: str | None) -> dict:
+    def me(self, header: str | None) -> dict:
+        name = self.user_name(header)
         with closing(self.db()) as db:
-            user = self.need_user(db, auth)
+            row = db.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
             rows = db.execute(SUMMARY_SQL + " WHERE i.owner_id = ? ORDER BY i.updated DESC",
-                              (user["id"],)).fetchall()
-        return {"name": user["name"], "items": [summary(r) for r in rows]}
+                              (row["id"],)).fetchall() if row else []
+        return {"name": name, "disabled": bool(row and row["disabled"]), "items": [summary(r) for r in rows]}
 
     def list_items(self, query: dict) -> dict:
         def one(key, default=""):
@@ -521,7 +499,8 @@ class Marketplace:
                 db.execute("UPDATE items SET downloads = downloads + 1 WHERE id = ?", (item["id"],))
         return self.version_out(item, v)
 
-    def put_item(self, type_: str, name: str, body: dict, auth: str | None, dry_run: bool) -> tuple[int, dict]:
+    def put_item(self, type_: str, name: str, body: dict, auth: str | None, dry_run: bool,
+                 client: str = "") -> tuple[int, dict]:
         self.check_type_name(type_, name)
         notes = text(body.get("notes"), "notes", 500)
         content, title, description, icon, refs, info = clean_content(type_, name, body.get("content"))
@@ -529,9 +508,9 @@ class Marketplace:
         sha = sha256_text(content_json)
         db = self.db()
         try:
-            user = self.need_user(db, auth)
-            self.limits.check(f"write:{user['id']}", self.write_limit, 600)
+            self.limits.check(f"write:{client}", self.write_limit, 600)
             db.execute("BEGIN IMMEDIATE")
+            user = self.need_user(db, auth) if not dry_run else self._dry_user(db, auth)
             item = self.item_row(db, type_, name)
             if item and item["owner_id"] != user["id"]:
                 raise ApiError(409, f"The {type_} name {name!r} belongs to {item['owner']}. "
@@ -571,11 +550,19 @@ class Marketplace:
         finally:
             db.close()
 
-    def delete_item(self, type_: str, name: str, auth: str | None) -> dict:
+    def _dry_user(self, db, header):
+        """For a dry run: the user, or a stand-in for a name that is not used yet."""
+        name = self.user_name(header)
+        row = db.execute("SELECT * FROM users WHERE name = ?", (name,)).fetchone()
+        if row and row["disabled"]:
+            raise ApiError(403, f"The admin stopped the user {name!r}.")
+        return row or {"id": None, "name": name}
+
+    def delete_item(self, type_: str, name: str, auth: str | None, client: str = "") -> dict:
         self.check_type_name(type_, name)
         with closing(self.db()) as db:
+            self.limits.check(f"write:{client}", self.write_limit, 600)
             user = self.need_user(db, auth)
-            self.limits.check(f"write:{user['id']}", self.write_limit, 600)
             item = self.item_row(db, type_, name)
             if not item or item["removed"]:
                 raise ApiError(404, f"There is no {type_} {name!r} on this marketplace.")
@@ -593,15 +580,13 @@ class Marketplace:
             return 200, f"{self.name}. This is the server of the Ticket Progress app. API: /api/v1/info\n"
         if parts[:2] != ["api", "v1"]:
             raise ApiError(404, "Not found. The API is at /api/v1.")
-        rest, auth = parts[2:], headers.get("Authorization")
+        rest, auth = parts[2:], headers.get(USER_HEADER)
 
         def flag(key):
             return (query.get(key) or [""])[0] in ("1", "true", "yes")
 
         if rest == ["info"] and method == "GET":
             return 200, self.info()
-        if rest == ["register"] and method == "POST":
-            return 201, self.register(read_body(), client)
         if rest == ["me"] and method == "GET":
             return 200, self.me(auth)
         if rest == ["items"] and method == "GET":
@@ -610,9 +595,9 @@ class Marketplace:
             if method == "GET":
                 return 200, self.get_item(rest[1], rest[2])
             if method == "PUT":
-                return self.put_item(rest[1], rest[2], read_body(), auth, flag("dry_run"))
+                return self.put_item(rest[1], rest[2], read_body(), auth, flag("dry_run"), client)
             if method == "DELETE":
-                return 200, self.delete_item(rest[1], rest[2], auth)
+                return 200, self.delete_item(rest[1], rest[2], auth, client)
             raise ApiError(405, "Use GET, PUT or DELETE.")
         if len(rest) == 5 and rest[0] == "items" and rest[3] == "versions" and method == "GET":
             return 200, self.get_version(rest[1], rest[2], rest[4], flag("download"))
@@ -733,21 +718,14 @@ def is_loopback(host: str) -> bool:
 # Command line
 # ---------------------------------------------------------------------------
 def cmd_serve(args) -> int:
-    invite = os.environ.get("MARKETPLACE_INVITE_CODE", "")
-    if args.invite_code_file:
-        invite = Path(args.invite_code_file).read_text(encoding="utf-8").strip()
-    app = Marketplace(args.db, name=args.name, registration=args.registration, invite_code=invite)
+    app = Marketplace(args.db, name=args.name)
     server = make_server(app, args.host, args.port, args.cert, args.key, args.quiet)
     scheme = "https" if args.cert else "http"
-    print(f"{args.name}: {scheme}://{args.host}:{server.server_address[1]}  (database {args.db}, "
-          f"registration {args.registration})", flush=True)
+    print(f"{args.name}: {scheme}://{args.host}:{server.server_address[1]}  (database {args.db})", flush=True)
     if not is_loopback(args.host):
-        if not args.cert:
-            print("WARNING: no TLS. Tokens go over the network as plain text. Use --cert/--key, "
-                  "or put the server behind an HTTPS reverse proxy.", flush=True)
-        if args.registration == "open":
-            print("WARNING: registration is open. All people who can reach this address can "
-                  "make an account and upload. Use --registration invite for a team server.", flush=True)
+        print("WARNING: there are no passwords. All people who can reach this address can upload, "
+              "with any user name, also the name of another person. Use it only on a network "
+              "that you trust.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -760,31 +738,6 @@ def cmd_serve(args) -> int:
 def admin_db(args) -> sqlite3.Connection:
     init_db(args.db)
     return connect(args.db)
-
-
-def cmd_user_add(args) -> int:
-    app = Marketplace(args.db)
-    if not NAME_RE.match(args.name):
-        print("A user name has 1 to 64 characters: a-z, 0-9 and '-'.", file=sys.stderr)
-        return 2
-    try:
-        out = app.add_user(args.name)
-    except ApiError as e:
-        print(e.message, file=sys.stderr)
-        return 1
-    print(out["token"])
-    return 0
-
-
-def cmd_user_token(args) -> int:
-    token = make_token()
-    with closing(admin_db(args)) as db:
-        n = db.execute("UPDATE users SET token_hash = ? WHERE name = ?", (token_hash(token), args.name)).rowcount
-    if not n:
-        print(f"No user {args.name!r}.", file=sys.stderr)
-        return 1
-    print(token)
-    return 0
 
 
 def cmd_user_disable(args, disabled: int) -> int:
@@ -838,24 +791,15 @@ def main(argv=None) -> int:
     s.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1; 0.0.0.0 = all)")
     s.add_argument("--port", type=int, default=8787)
     s.add_argument("--name", default=os.environ.get("MARKETPLACE_NAME", "Ticket Progress marketplace"))
-    s.add_argument("--registration", choices=REGISTRATION_MODES,
-                   default=os.environ.get("MARKETPLACE_REGISTRATION", "open"),
-                   help="open: anyone can make an account. invite: needs the invite code. "
-                        "closed: only the admin makes accounts (user-add).")
-    s.add_argument("--invite-code-file", help="file with the invite code (or set $MARKETPLACE_INVITE_CODE)")
     s.add_argument("--cert", default="", help="TLS certificate (PEM). With --key, the server uses HTTPS.")
     s.add_argument("--key", default="", help="TLS private key (PEM)")
     s.add_argument("--quiet", action="store_true", help="no request log")
 
-    s = sub.add_parser("user-add", help="make an account and print its token")
+    s = sub.add_parser("user-disable", help="stop a user name: it cannot upload or remove (its items stay)")
     s.add_argument("name")
-    s = sub.add_parser("user-token", help="give a user a new token (the old token stops working)")
+    s = sub.add_parser("user-enable", help="start a stopped user name again")
     s.add_argument("name")
-    s = sub.add_parser("user-disable", help="stop an account (its items stay)")
-    s.add_argument("name")
-    s = sub.add_parser("user-enable", help="start a stopped account again")
-    s.add_argument("name")
-    sub.add_parser("users", help="list the accounts")
+    sub.add_parser("users", help="list the user names")
     sub.add_parser("items", help="list all items, also the hidden items")
     for cmd, helptext in (("remove", "hide an item (its versions stay for the flows that pin them)"),
                           ("purge", "delete an item and all its versions")):
@@ -867,8 +811,6 @@ def main(argv=None) -> int:
     try:
         return {
             "serve": cmd_serve,
-            "user-add": cmd_user_add,
-            "user-token": cmd_user_token,
             "user-disable": lambda a: cmd_user_disable(a, 1),
             "user-enable": lambda a: cmd_user_disable(a, 0),
             "users": cmd_users,

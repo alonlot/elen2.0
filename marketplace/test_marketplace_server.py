@@ -40,13 +40,9 @@ FLOW = {"profile": {"name": "Tiny flow", "description": "Two stages."},
 
 
 class ServerTest(unittest.TestCase):
-    registration = "open"
-    invite = ""
-
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        self.app = ms.Marketplace(self.dir / "m.db", name="Test market", registration=self.registration,
-                                  invite_code=self.invite, register_limit=0, write_limit=0)
+        self.app = ms.Marketplace(self.dir / "m.db", name="Test market", write_limit=0)
         self.server = ms.make_server(self.app, "127.0.0.1", 0, quiet=True)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/api/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -56,23 +52,22 @@ class ServerTest(unittest.TestCase):
         self.server.server_close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
+    # token: the user name (there are no tokens; the name goes in the X-User header).
     def call(self, method, path, body=None, token=None, raw=None, headers=None):
         data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
         req = urllib.request.Request(self.url + path, data=data, method=method, headers=headers or {})
         if data is not None:
             req.add_header("Content-Type", "application/json")
         if token:
-            req.add_header("Authorization", f"Bearer {token}")
+            req.add_header("X-User", token)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"{}")
 
-    def register(self, name, **extra):
-        status, out = self.call("POST", "/register", {"name": name, **extra})
-        self.assertEqual(status, 201, out)
-        return out["token"]
+    def register(self, name):
+        return name   # no account step: the first upload with a name makes the user
 
     def skill(self, md=SKILL_MD, more=()):
         return {"files": [{"path": "SKILL.md", "text": md}, *more]}
@@ -83,21 +78,28 @@ class ApiTest(ServerTest):
         status, info = self.call("GET", "/info")
         self.assertEqual(status, 200)
         self.assertEqual(info["name"], "Test market")
-        self.assertEqual(info["registration"], "open")
+        self.assertEqual(info["users"], "name")
         self.assertEqual(info["counts"], {"flow": 0, "stage": 0, "skill": 0})
         with urllib.request.urlopen(self.url.replace("/api/v1", "/"), timeout=5) as r:
             self.assertIn(b"/api/v1/info", r.read())
 
-    def test_register_and_me(self):
-        token = self.register("alice")
-        self.assertTrue(token.startswith("tpm_"))
-        self.assertEqual(self.call("GET", "/me", token=token), (200, {"name": "alice", "items": []}))
+    def test_name_is_the_user(self):
+        self.assertEqual(self.call("GET", "/me", token="alice"),
+                         (200, {"name": "alice", "disabled": False, "items": []}))
+        self.assertEqual(self.call("GET", "/me", token="Alice")[1]["name"], "alice")
         self.assertEqual(self.call("GET", "/me")[0], 401)
-        self.assertEqual(self.call("GET", "/me", token="tpm_wrong")[0], 401)
-        self.assertEqual(self.call("POST", "/register", {"name": "alice"})[0], 409)
-        self.assertEqual(self.call("POST", "/register", {"name": "../x"})[0], 400)
-        # Only the hash of the token is in the database.
-        self.assertNotIn(token.encode(), (self.dir / "m.db").read_bytes())
+        self.assertEqual(self.call("GET", "/me", token="../x")[0], 400)
+        self.assertEqual(self.call("PUT", "/items/skill/grill-me", {"content": self.skill()})[0], 401)
+        self.assertEqual(self.call("POST", "/register", {"name": "alice"})[0], 404)
+        # A dry run does not make the user. An upload does.
+        self.call("PUT", "/items/skill/grill-me?dry_run=1", {"content": self.skill()}, "alice")
+        with ms.closing(self.app.db()) as db:
+            self.assertIsNone(db.execute("SELECT * FROM users WHERE name = 'alice'").fetchone())
+        self.assertEqual(self.call("PUT", "/items/skill/grill-me", {"content": self.skill()}, "alice")[0], 201)
+        self.assertEqual([i["name"] for i in self.call("GET", "/me", token="alice")[1]["items"]], ["grill-me"])
+        # The same name from another client is the same user: there is no password.
+        self.assertEqual(self.call("PUT", "/items/skill/grill-me",
+                                   {"content": self.skill(SKILL_MD + "More.\n")}, "alice")[0], 201)
 
     def test_upload_skill_stage_flow_and_pins(self):
         alice = self.register("alice")
@@ -257,50 +259,54 @@ class ValidationTest(ServerTest):
         self.assertEqual(status, 413)
 
 
-class InviteTest(ServerTest):
-    registration = "invite"
-    invite = "team-secret"
-
-    def test_invite_code(self):
-        self.assertEqual(self.call("POST", "/register", {"name": "eve"})[0], 403)
-        self.assertEqual(self.call("POST", "/register", {"name": "eve", "invite_code": "x"})[0], 403)
-        self.register("alice", invite_code="team-secret")
-        self.assertEqual(self.call("GET", "/info")[1]["registration"], "invite")
-
-
 class LimitTest(ServerTest):
-    def test_register_limit(self):
-        self.app.register_limit = 2
-        self.register("a1")
-        self.register("a2")
-        self.assertEqual(self.call("POST", "/register", {"name": "a3"})[0], 429)
+    def test_write_limit_per_address(self):
+        self.app.write_limit = 2
+        for i, name in enumerate(("a1", "a2")):
+            self.assertEqual(self.call("PUT", f"/items/stage/s{i}", {"content": {"stage": {
+                "name": "S", "instructions": "x"}}}, name)[0], 201)
+        # Another name from the same address does not get more uploads.
+        self.assertEqual(self.call("PUT", "/items/stage/s3", {"content": {"stage": {
+            "name": "S", "instructions": "x"}}}, "a3")[0], 429)
 
 
-class ClosedAndAdminTest(ServerTest):
-    registration = "closed"
+class OldDatabaseTest(unittest.TestCase):
+    def test_database_with_token_column(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            import sqlite3
+            db = sqlite3.connect(d / "m.db")
+            db.executescript(ms.SCHEMA.replace("name TEXT UNIQUE NOT NULL,\n",
+                                               "name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL,\n", 1))
+            db.execute("INSERT INTO users (name, token_hash, created) VALUES ('old', 'h', 0)")
+            db.commit()
+            db.close()
+            app = ms.Marketplace(d / "m.db")
+            with ms.closing(app.db()) as db:
+                app.need_user(db, "new-user")
+                app.need_user(db, "old")
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM users").fetchone()[0], 2)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
+
+class AdminTest(ServerTest):
     def admin(self, *args):
         r = subprocess.run([sys.executable, str(SERVER), "--db", str(self.dir / "m.db"), *args],
                            capture_output=True, text=True, timeout=30)
         return r.returncode, r.stdout.strip(), r.stderr.strip()
 
     def test_admin_commands(self):
-        self.assertEqual(self.call("POST", "/register", {"name": "eve"})[0], 403)
-        code, token, _ = self.admin("user-add", "alice")
-        self.assertEqual(code, 0)
-        self.assertEqual(self.call("GET", "/me", token=token)[0], 200)
-        self.call("PUT", "/items/skill/grill-me", {"content": self.skill()}, token)
+        self.call("PUT", "/items/skill/grill-me", {"content": self.skill()}, "alice")
         self.assertIn("grill-me", self.admin("items")[1])
         self.assertIn("alice", self.admin("users")[1])
 
-        code, new_token, _ = self.admin("user-token", "alice")
-        self.assertEqual(self.call("GET", "/me", token=token)[0], 401)
-        self.assertEqual(self.call("GET", "/me", token=new_token)[0], 200)
-
-        self.admin("user-disable", "alice")
-        self.assertEqual(self.call("GET", "/me", token=new_token)[0], 401)
+        self.assertEqual(self.admin("user-disable", "alice")[0], 0)
+        self.assertTrue(self.call("GET", "/me", token="alice")[1]["disabled"])
+        self.assertEqual(self.call("DELETE", "/items/skill/grill-me", token="alice")[0], 403)
         self.admin("user-enable", "alice")
-        self.assertEqual(self.call("GET", "/me", token=new_token)[0], 200)
+        self.assertFalse(self.call("GET", "/me", token="alice")[1]["disabled"])
+        self.assertEqual(self.admin("user-disable", "nobody")[0], 1)
 
         self.assertEqual(self.admin("remove", "skill", "grill-me")[0], 0)
         self.assertEqual(self.call("GET", "/items/skill/grill-me")[0], 404)
@@ -308,7 +314,6 @@ class ClosedAndAdminTest(ServerTest):
         self.assertEqual(self.admin("purge", "skill", "grill-me")[0], 0)
         self.assertEqual(self.call("GET", "/items/skill/grill-me/versions/1")[0], 404)
         self.assertEqual(self.admin("purge", "skill", "grill-me")[0], 1)
-        self.assertEqual(self.admin("user-add", "Bad Name")[0], 2)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "openssl is not installed")

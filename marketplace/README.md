@@ -5,7 +5,9 @@ A server where people share **flows** (flow profiles with their stages), **stage
 Flows window (`ticket-progress --market`, or Ctrl+M).
 
 - One Python file, standard library only. Storage is one SQLite file.
-- Accounts with tokens. Only the owner of a name can upload new versions of it.
+- No passwords and no tokens. A user is only a name. The first upload with a name makes the
+  user. An item belongs to the name that uploaded it first. Only that name can upload new
+  versions of it or remove it.
 - Each upload is a new version. A version does not change after the upload.
 - A stage or a flow that names a skill on the same marketplace pins that skill version
   (name, version, SHA-256) at upload time. The app installs the pinned version.
@@ -19,7 +21,7 @@ python3 marketplace_server.py serve                      # http://127.0.0.1:8787
 python3 marketplace_server.py serve --host 0.0.0.0       # all network interfaces
 ```
 
-In the app: Marketplace tab, Account, set the address, then "Make account".
+In the app: Marketplace tab, Account, set the address and your name.
 
 Options of `serve`:
 
@@ -27,23 +29,21 @@ Options of `serve`:
 | --- | --- | --- |
 | `--host` | `127.0.0.1` | Address to listen on. |
 | `--port` | `8787` | |
-| `--registration` | `open` | `open`: anyone who can reach the server can make an account. `invite`: an invite code is necessary. `closed`: only the admin makes accounts. Also `$MARKETPLACE_REGISTRATION`. |
-| `--invite-code-file` | | A file with the invite code. Or set `$MARKETPLACE_INVITE_CODE`. |
 | `--cert`, `--key` | | PEM files. With them, the server uses HTTPS. |
 | `--name` | `Ticket Progress marketplace` | The name that the app shows. |
 | `--db` | `$MARKETPLACE_DB` or `~/.local/share/ticket-progress-marketplace/marketplace.db` | Put it before the command: `--db x.db serve`. |
 
-For a team server, use `--registration invite` (or `closed`) and HTTPS. The server prints
-a warning when it listens on the network with open registration or without TLS.
+**There is no security for users.** All people who can reach the server can upload, with
+any name, also the name of another person. So they can add a new version to an item of
+another person. Run the server only on a network that you trust (a team LAN or VPN), not on
+the internet. The server prints a warning when it listens on the network.
 
 ## Admin commands
 
 They change the database directly. The server can run at the same time.
 
 ```bash
-python3 marketplace_server.py user-add alice          # makes the account, prints its token one time
-python3 marketplace_server.py user-token alice        # a new token; the old token stops working
-python3 marketplace_server.py user-disable alice      # stops the account (its items stay)
+python3 marketplace_server.py user-disable alice      # the name cannot upload or remove (its items stay)
 python3 marketplace_server.py user-enable alice
 python3 marketplace_server.py users
 python3 marketplace_server.py items                   # also the hidden items
@@ -58,22 +58,20 @@ only hides an item, so that the flows that pin one of its versions still install
 
 ```bash
 docker build -t ticket-progress-marketplace marketplace/
-docker run -d -p 8787:8787 -v tpm-data:/data \
-  -e MARKETPLACE_REGISTRATION=invite -e MARKETPLACE_INVITE_CODE=<code> ticket-progress-marketplace
-docker exec <container> python3 marketplace_server.py user-add alice
+docker run -d -p 8787:8787 -v tpm-data:/data ticket-progress-marketplace
+docker exec <container> python3 marketplace_server.py users
 ```
 
 The Dockerfile was not built in the test environment (Docker Hub refused the image pull).
 
 ## API
 
-JSON over HTTP. All paths start with `/api/v1`. A token goes in the header
-`Authorization: Bearer <token>`. `<type>` is `flow`, `stage` or `skill`.
+JSON over HTTP. All paths start with `/api/v1`. The user name goes in the header
+`X-User: <name>` (a-z, 0-9 and `-`). `<type>` is `flow`, `stage` or `skill`.
 
-| Method and path | Token | |
+| Method and path | Name | |
 | --- | --- | --- |
-| `GET /info` | | Server name, version, registration mode, counts, limits. |
-| `POST /register` `{name, invite_code}` | | Makes an account. The answer has the token, one time. |
+| `GET /info` | | Server name, version, counts, limits. |
 | `GET /me` | yes | Your name and your items (also the hidden items). |
 | `GET /items?type=&q=&owner=&sort=popular\|new\|name&limit=&offset=` | | Search. |
 | `GET /items/<type>/<name>` | | The item, its versions, the latest version with its content. |
@@ -99,20 +97,21 @@ flow    {"profile": {"name", "description"}, "stages": [{"id", "name", "icon", "
 - Stages and flows: the same limits as the app (name 80, description 300, instructions 8000
   characters, 30 stages). The local fields `skill_path` and `source` are not stored, because
   they have home folder paths.
-- Rate limits: 10 accounts for each client address in an hour, 60 uploads and removes for
-  each account in 10 minutes.
-- Only the SHA-256 of a token is in the database.
+- Rate limit: 60 uploads and removes for each client address in 10 minutes.
 
 ## What it does not do
 
 - **It does not check that a skill is safe.** A skill and the instructions of a stage tell
   Claude what to do, with the permissions of the person who runs Claude. A bad upload can
   tell Claude to send files to the network or to delete data. The app shows the full content
-  before the install and says so. The real protection is who can upload: use `invite` or
-  `closed` registration, and `purge` bad items.
+  before the install and says so. The only protection is who can reach the server, and
+  `purge` for bad items.
+- **It does not check who a user is.** A name is not a password. `user-disable` stops a name,
+  but the same person can use another name.
 - The SHA-256 shows that a version did not change after the upload. It does not protect
   against a bad server: the server sends the content and its SHA-256 together.
 - There are no reviews, signatures or stars.
+- A database from the version with tokens still works. The old tokens are ignored.
 - The rate limits are in memory. They start again when the server restarts.
 - No backup. Copy the SQLite file (it uses WAL: copy it with `sqlite3 marketplace.db ".backup x.db"`).
 
@@ -122,7 +121,7 @@ flow    {"profile": {"name", "description"}, "stages": [{"id", "name", "icon", "
 python3 -m unittest discover -s marketplace -v
 ```
 
-17 tests. They start a real server on a free port. They test the accounts, the uploads of all
-types, the pins, dry run, the owner rules, hide and purge, search, the content checks (path
-traversal, sizes, bad JSON, too large bodies), invite and closed registration, the admin
-commands and HTTPS (if `openssl` is installed).
+17 tests. They start a real server on a free port. They test the user names, the uploads of
+all types, the pins, dry run, the owner rules, hide and purge, search, the content checks
+(path traversal, sizes, bad JSON, too large bodies), the rate limit, a database from the
+version with tokens, the admin commands and HTTPS (if `openssl` is installed).

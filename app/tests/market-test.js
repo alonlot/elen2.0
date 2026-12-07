@@ -75,13 +75,14 @@ try {
     const anon = new M.MarketClient({url});
     const info = await anon.info();
     ok(info.api === 1, 'info');
-    const alice = new M.MarketClient({url, token: (await anon.register('alice')).token});
+    const alice = new M.MarketClient({url, user: 'Alice'});
+    ok(alice.user === 'alice', 'the name is lower case');
     ok((await alice.me()).name === 'alice', 'me');
-    await throws(() => anon.me(), /account/, 'me without a token');
-    M.saveConfig({url, user: 'alice', token: alice.token});
-    const mode = Gio.File.new_for_path(M.configPath()).query_info('unix::mode', 0, null).get_attribute_uint32('unix::mode');
-    ok((mode & 0o777) === 0o600, `config file mode ${(mode & 0o777).toString(8)}`);
-    ok(M.loadConfig().token === alice.token, 'load config');
+    await throws(() => anon.me(), /Set your name/, 'me without a name');
+    ok(M.cleanUser('../x') === '' && M.cleanUser(' Bob-2 ') === 'bob-2', 'clean user name');
+    M.saveConfig({url, user: 'alice', token: 'old'});
+    ok(!read(M.configPath()).includes('token'), 'no token in the config file');
+    ok(M.loadConfig().user === 'alice', 'load config');
     ok(M.normalizeUrl('HTTP://Example.COM:8787/') === 'http://example.com:8787', 'normalize url');
     await throws(() => M.normalizeUrl('ftp://x'), /http/, 'only http and https');
     ok(M.isInsecure('http://10.0.0.5:8787') && !M.isInsecure('http://127.0.0.1:8787') &&
@@ -117,7 +118,7 @@ try {
 
     // ---- bob installs the flow ----
     const b = useHome('bob');
-    const bob = new M.MarketClient({url, token: (await anon.register('bob')).token});
+    const bob = new M.MarketClient({url, user: 'bob'});
     let plan = await M.planInstall(bob, b, 'flow', 'tiny-flow', 1);
     ok(plan.skills.length === 1 && plan.skills[0].state === 'new', 'plan: new skill');
     let res = await M.runInstall(bob, b, plan);
