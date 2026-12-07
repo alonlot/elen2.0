@@ -20,9 +20,15 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
         self.flows = self.dir / "config" / "flows.json"
-        self._old = {k: os.environ.get(k) for k in ("TICKET_PROGRESS_DIR", "TICKET_PROGRESS_FLOWS")}
+        self.folder = self.dir / "config" / "flows"
+        self._old = {k: os.environ.get(k) for k in (
+            "TICKET_PROGRESS_DIR", "TICKET_PROGRESS_FLOWS", "TICKET_PROGRESS_FLOWS_DIR",
+            "CLAUDE_CONFIG_DIR", "CLAUDE_PROJECT_DIR")}
         os.environ["TICKET_PROGRESS_DIR"] = str(self.dir)
         os.environ["TICKET_PROGRESS_FLOWS"] = str(self.flows)  # does not exist: default flows
+        os.environ["TICKET_PROGRESS_FLOWS_DIR"] = str(self.folder)  # does not exist until a write
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir / "claude")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.dir / "project")
 
     def tearDown(self):
         for key, value in self._old.items():
@@ -36,12 +42,12 @@ class Base(unittest.TestCase):
         self.flows.parent.mkdir(parents=True, exist_ok=True)
         self.flows.write_text(json.dumps(data))
 
-    def call(self, name, **args):
-        text, is_error = tp.call_tool(name, {"ticket_id": "T-1", **args})
+    def call(self, tool, **args):
+        text, is_error = tp.call_tool(tool, {"ticket_id": "T-1", **args})
         return text, is_error
 
-    def ok(self, name, **args):
-        text, is_error = self.call(name, **args)
+    def ok(self, tool, **args):
+        text, is_error = self.call(tool, **args)
         self.assertFalse(is_error, text)
         return text
 
@@ -413,3 +419,120 @@ class FlowTest(Base):
 
 ICON_NAMES = set(re.findall(r"^    '?([a-z-]+)'?:", (HERE.parent / "gnome-extension" /
                  "ticket-progress@alonlot.github.io" / "icon-data.js").read_text(), re.M))
+
+
+class FlowFilesTest(Base):
+    def test_front_matter_round_trip(self):
+        values = [("name", "Plan: the 'hard' part"), ("icon", "plan"), ("description", "yes"),
+                  ("gate", True), ("n", "3"), ("empty", ""), ("dash", "- not a list"), ("hash", "a #b"),
+                  ("stages", ["a", "b-2", "true"]), ("none", []), ("source", {"server": "s", "version": 2}),
+                  ("unicode", "Prüfung, 日本"), ("quote", 'say "hi"\nnext line'), ("lead", " x")]
+        front, body = tp.fm_read(tp.fm_write(values, "# Body\\n\\nText."))
+        self.assertEqual(front, dict(values))
+        self.assertEqual(body, "# Body\\n\\nText.")
+
+    def test_front_matter_hand_written(self):
+        text = ("---\nname: Hand made   \n# a comment\nicon: 'chip'\ngate: no\nstages: [one, two]\n"
+                "description: >\n  first line\n  second line\nlist:\n  - x\n  - \"y z\"\n---\nbody\n")
+        front, body = tp.fm_read(text)
+        self.assertEqual(front["name"], "Hand made")
+        self.assertEqual(front["icon"], "chip")
+        self.assertIs(front["gate"], False)
+        self.assertEqual(front["stages"], ["one", "two"])
+        self.assertEqual(front["description"], "first line second line")
+        self.assertEqual(front["list"], ["x", "y z"])
+        self.assertEqual(body, "body")
+        for bad in ("name: x\n---\n", "---\nname: x\n", "---\nname: \"open\n---\n", "---\njust text\n---\n"):
+            with self.assertRaises(ValueError):
+                tp.fm_read(bad)
+
+    def test_migration_from_old_file(self):
+        self.write_flows(CUSTOM)
+        self.ok("stage_save", id="new-one", name="New", description="A new stage.", instructions="Do it.")
+        self.assertTrue((self.folder / "stages" / "grill.md").exists())
+        self.assertTrue((self.folder / "profiles" / "quick.md").exists())
+        self.assertFalse(self.flows.exists())
+        self.assertTrue(self.flows.with_name("flows.json.migrated").exists())
+        flows, where = tp.load_flows()
+        self.assertEqual(where, str(self.folder))
+        self.assertEqual(flows["default_profile"], "quick")
+        self.assertEqual(flows["profiles"]["quick"]["stages"], ["grill", "code", "approve"])
+        self.assertEqual(flows["stages"]["grill"]["skill_path"], "/x/grilling/SKILL.md")
+        self.assertEqual(flows["stages"]["code"]["instructions"], "Write it.")
+        self.assertIn("new-one", flows["stages"])
+
+    def test_default_flows_are_written_and_read_the_same(self):
+        before, _ = tp.load_flows()
+        tp.ensure_flows_folder()
+        after, where = tp.load_flows()
+        self.assertEqual(where, str(self.folder))
+        self.assertEqual(after, before)
+
+    def test_bad_files_are_problems(self):
+        tp.ensure_flows_folder()
+        (self.folder / "stages" / "broken.md").write_text("no front matter")
+        (self.folder / "stages" / "Bad Name.md").write_text("---\nname: x\n---\n")
+        (self.folder / "profiles" / "lost.md").write_text("---\nname: Lost\nstages:\n  - ghost\n---\n")
+        flows, _, problems = tp.load_flows_full()
+        text = "\n".join(problems)
+        self.assertIn("stages/broken.md: line 1", text)
+        self.assertIn("Bad Name.md", text)
+        self.assertIn("profiles/lost.md: no stage file for ghost", text)
+        self.assertIn("firmware", flows["profiles"])
+        check = json.loads(self.ok("flow_check"))
+        self.assertFalse(check["ok"])
+
+    def test_create_stage_and_profile(self):
+        skill = self.dir / "claude" / "skills" / "bench" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: bench-test\ndescription: x\n---\n")
+        text = self.ok("stage_save", id="hil", name="Bench test", icon="chip", skill="bench-test",
+                       description="Run the HIL bench.", gate=True)
+        self.assertIn(str(skill), text)
+        self.assertEqual(tp.load_flows()[0]["stages"]["hil"]["skill_path"], str(skill))
+        _, err = self.call("stage_save", id="hil", name="Again", description="x", instructions="y")
+        self.assertTrue(err)
+        self.ok("stage_save", id="hil", name="Again", description="x", instructions="y", replace=True,
+                gate=True, icon="chip")
+        text = self.ok("profile_save", id="bench", name="Bench", stages=["requirements", "hil"],
+                       make_default=True)
+        self.assertIn("/do-ticket <TICKET> profile bench", text)
+        flows, _ = tp.load_flows()
+        self.assertEqual(flows["default_profile"], "bench")
+        self.assertEqual(flows["stages"]["hil"]["name"], "Again")
+        data = json.loads(self.ok("flow_get"))
+        self.assertEqual([s["id"] for s in data["stages"]], ["requirements", "hil"])
+        self.assertIn("bench-test", [s["name"] for s in json.loads(self.ok("flow_list"))["skills"]])
+        check = json.loads(self.ok("flow_check"))
+        self.assertTrue(check["ok"], check)
+
+    def test_save_refusals(self):
+        cases = [
+            ("stage_save", dict(id="Bad Id", name="x", description="x", instructions="x"), "must be an ID"),
+            ("stage_save", dict(id="a", name="x", description="x", instructions="x", icon="nope"), "Unknown icon"),
+            ("stage_save", dict(id="a", name="x", description="x"), "skill or instructions"),
+            ("stage_save", dict(id="a", name="x" * 81, description="x", instructions="x"), "maximum is 80"),
+            ("stage_save", dict(id="a", name="x", description="x", skill="s", skill_path="/no/SKILL.md"), "not a file"),
+            ("profile_save", dict(id="p", name="P", stages=[]), "list of stage IDs"),
+            ("profile_save", dict(id="p", name="P", stages=["ghost"]), "no stage 'ghost'"),
+            ("profile_save", dict(id="firmware", name="P", stages=["plan"]), "exists"),
+        ]
+        for tool, args, expect in cases:
+            text, err = self.call(tool, **args)
+            self.assertTrue(err, (tool, args))
+            self.assertIn(expect, text)
+
+    def test_same_stage_two_times(self):
+        self.ok("profile_save", id="twice", name="Twice", stages=["implement", "cheap-checks", "cheap-checks"])
+        self.assertEqual(tp.load_flows()[0]["profiles"]["twice"]["stages"],
+                         ["implement", "cheap-checks", "cheap-checks"])
+        self.assertIn("two times", "\n".join(json.loads(self.ok("flow_check"))["warnings"]))
+
+    def test_no_gate_warning(self):
+        text = self.ok("profile_save", id="auto", name="Auto", stages=["implement"])
+        self.assertIn("no stage in this profile has a human gate", text)
+
+    def test_stage_icons_agree_with_app(self):
+        js = (HERE.parent / "app" / "src" / "icon-data.js").read_text()
+        block = re.search(r"STAGE_ICONS = \[(.*?)\]", js, re.S).group(1)
+        self.assertEqual(tuple(re.findall(r"'([a-z-]+)'", block)), tp.STAGE_ICONS)

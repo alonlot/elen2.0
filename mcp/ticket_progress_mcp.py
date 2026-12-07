@@ -13,15 +13,23 @@ so the extension can restart and the server can stop without data loss.
 Transport: MCP over stdio (one JSON-RPC 2.0 message per line).
 Python standard library only. Python 3.9 or later.
 
-The steps of a ticket come from a flow profile in
+The steps of a ticket come from a flow profile. The flows are files, one for each
+stage and each profile, so that a human, the app and an agent can make them:
 
-    $XDG_CONFIG_HOME/ticket-progress/flows.json        (default ~/.config/...)
+    $XDG_CONFIG_HOME/ticket-progress/flows/            (default ~/.config/...)
+        settings.json             {"default_profile": "...", "skill_dirs": [...]}
+        stages/<stage-id>.md      front matter (name, icon, description, skill, gate)
+                                  + the instructions as Markdown
+        profiles/<profile-id>.md  front matter (name, description, stages: list of IDs)
 
-The Ticket Progress app edits that file. When it does not exist, the server uses
-default-flows.json next to this script.
+When the folder does not exist, the server reads the old flows.json, else
+default-flows.json next to this script. The first change makes the folder.
+The tools stage_save and profile_save write these files.
 
 Run as an MCP server:       python3 ticket_progress_mcp.py
 Write a demo ticket:        python3 ticket_progress_mcp.py demo
+List the flows (JSON):      python3 ticket_progress_mcp.py list
+Check the flow files:       python3 ticket_progress_mcp.py check    (exit code 1 = problems)
 """
 
 from __future__ import annotations
@@ -197,16 +205,33 @@ def save(path: Path, ticket: dict) -> None:
 # description, an optional skill that tells Claude how to do the stage, optional
 # instructions, and "gate" (a human must approve). The app edits the profiles.
 
-def flows_path() -> Path:
-    custom = os.environ.get("TICKET_PROGRESS_FLOWS")
-    if custom:
-        return Path(custom).expanduser()
+def config_dir() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "ticket-progress" / "flows.json"
+    return Path(base) / "ticket-progress"
+
+
+def flows_dir() -> Path:
+    custom = os.environ.get("TICKET_PROGRESS_FLOWS_DIR")
+    return Path(custom).expanduser() if custom else config_dir() / "flows"
+
+
+def flows_path() -> Path:
+    """The old single file (before the flows folder). Read only, then migrated."""
+    custom = os.environ.get("TICKET_PROGRESS_FLOWS")
+    return Path(custom).expanduser() if custom else config_dir() / "flows.json"
 
 
 def default_flows_path() -> Path:
     return Path(__file__).resolve().parent / "default-flows.json"
+
+
+# The icons of icon-data.js that a stage can have (a test checks that they agree).
+STAGE_ICONS = (
+    "requirements", "ticket", "plan", "implement", "test", "checks", "review", "final",
+    "merge", "pipeline", "chip", "flag", "bug", "doc", "lock", "rocket", "package",
+    "person", "wrench", "eye", "thread", "target", "branch", "sparkle", "clock", "warn",
+    "skill", "store", "key",
+)
 
 
 def builtin_flows() -> dict:
@@ -223,27 +248,45 @@ def _text(value: Any, limit: int) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
+def clean_source(src: Any) -> dict | None:
+    """Where a stage or a profile came from, when it came from a marketplace."""
+    if not (isinstance(src, dict) and isinstance(src.get("server"), str) and isinstance(src.get("name"), str)
+            and src.get("type") in ("flow", "stage") and isinstance(src.get("version"), int)):
+        return None
+    out = {"server": src["server"][:300], "type": src["type"], "name": src["name"][:64], "version": src["version"]}
+    if isinstance(src.get("stage"), str):
+        out["stage"] = src["stage"][:64]
+    return out
+
+
+def clean_stage(st: dict) -> dict:
+    out = {
+        "name": _text(st.get("name"), 80),
+        "icon": _text(st.get("icon"), 40),
+        "description": _text(st.get("description"), 300),
+        "skill": _text(st.get("skill"), 200),
+        "skill_path": _text(st.get("skill_path"), 1000),
+        "gate": st.get("gate") is True,
+        "instructions": _text(st.get("instructions"), 8000),
+    }
+    src = clean_source(st.get("source"))
+    if src:
+        out["source"] = src
+    return out
+
+
 def normalize_flows(raw: Any) -> dict:
-    """Keep only the valid parts of a flows file. The file is edited by hand or by
-    the app, so a bad stage or profile is dropped, not fatal."""
+    """Keep only the valid parts of the flows. The files are edited by hand, by the app
+    and by agents, so a bad stage or profile is dropped, not fatal."""
     if not isinstance(raw, dict):
         raise ValueError("not an object")
     stages = {}
     for sid, st in (raw.get("stages") or {}).items():
         if not (isinstance(sid, str) and FLOW_ID_RE.match(sid) and isinstance(st, dict)):
             continue
-        name = _text(st.get("name"), 80)
-        if not name:
-            continue
-        stages[sid] = {
-            "name": name,
-            "icon": _text(st.get("icon"), 40),
-            "description": _text(st.get("description"), 300),
-            "skill": _text(st.get("skill"), 200),
-            "skill_path": _text(st.get("skill_path"), 1000),
-            "gate": st.get("gate") is True,
-            "instructions": _text(st.get("instructions"), 8000),
-        }
+        st = clean_stage(st)
+        if st["name"]:
+            stages[sid] = st
     profiles = {}
     for pid, pr in (raw.get("profiles") or {}).items():
         if not (isinstance(pid, str) and FLOW_ID_RE.match(pid) and isinstance(pr, dict)):
@@ -256,27 +299,296 @@ def normalize_flows(raw: Any) -> dict:
             "description": _text(pr.get("description"), 300),
             "stages": order[:MAX_STAGES],
         }
+        src = clean_source(pr.get("source"))
+        if src:
+            profiles[pid]["source"] = src
     if not profiles:
         raise ValueError("no valid profile")
     default = raw.get("default_profile")
     if default not in profiles:
         default = next(iter(profiles))
-    return {"default_profile": default, "stages": stages, "profiles": profiles}
+    skill_dirs = [d for d in (raw.get("skill_dirs") or []) if isinstance(d, str) and os.path.isabs(d)][:50]
+    return {"default_profile": default, "skill_dirs": skill_dirs, "stages": stages, "profiles": profiles}
 
 
-def load_flows() -> tuple[dict, str]:
-    """(flows, where they came from). The user file first, then the default file."""
+# ---- Markdown files with front matter (the same simple YAML subset as app/src/flowfiles.js) ----
+_PLAIN_RE = re.compile(r"^[A-Za-z_/~][A-Za-z0-9 _./~()+,;'!?&=-]*$")
+_SPECIAL = {"true", "false", "yes", "no", "null", "~", "on", "off"}
+
+
+def fm_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return json.dumps(value)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    text = str(value)
+    if _PLAIN_RE.match(text) and not text.endswith(" ") and text.lower() not in _SPECIAL:
+        return text
+    return json.dumps(text, ensure_ascii=False)
+
+
+def fm_write(front: list[tuple[str, Any]], body: str = "") -> str:
+    lines = ["---"]
+    for key, value in front:
+        if isinstance(value, list) and not value:
+            lines.append(f"{key}: []")
+        elif isinstance(value, list):
+            lines.append(f"{key}:")
+            lines += [f"  - {fm_scalar(v)}" for v in value]
+        else:
+            lines.append(f"{key}: {fm_scalar(value)}")
+    lines.append("---")
+    text = "\n".join(lines) + "\n"
+    if body.strip():
+        text += "\n" + body.strip() + "\n"
+    return text
+
+
+def _fm_value(raw: str, where: str) -> Any:
+    v = raw.strip()
+    if v.startswith('"'):
+        try:
+            return json.loads(v)
+        except ValueError:
+            raise ValueError(f"{where}: the quoted text is not closed or has a bad escape") from None
+    if len(v) >= 2 and v[0] == v[-1] == "'":
+        return v[1:-1].replace("''", "'")
+    if v.startswith("{"):
+        try:
+            return json.loads(v)
+        except ValueError:
+            raise ValueError(f"{where}: the {{...}} value is not valid JSON") from None
+    if v.startswith("[") and v.endswith("]"):
+        return [_fm_value(x, where) for x in v[1:-1].split(",") if x.strip()]
+    low = v.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if low in ("null", "~", ""):
+        return None
+    return v
+
+
+def fm_read(text: str) -> tuple[dict, str]:
+    """(front matter, body). Raises ValueError with a line number for a bad file."""
+    lines = text.lstrip("﻿").replace("\r\n", "\n").split("\n")
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("line 1: the file must start with a '---' line (front matter)")
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        raise ValueError("the front matter has no closing '---' line") from None
+    front: dict = {}
+    key, block = None, None
+    for n in range(1, end):
+        line = lines[n]
+        where = f"line {n + 1}"
+        if not line.strip() or line.lstrip().startswith("#"):
+            if block == "|" and key:
+                front[key] += "\n"
+            continue
+        m = re.match(r"^([A-Za-z0-9_-]+):(?:\s+(.*)|\s*)$", line)
+        if m and not line[0].isspace():
+            key, value = m.group(1), (m.group(2) or "").strip()
+            block = None
+            if value in (">", "|", ">-", "|-", ">+", "|+"):
+                front[key], block = "", value[0]
+            elif value == "":
+                front[key], block = None, "open"
+            else:
+                front[key] = _fm_value(value, where)
+            continue
+        item = line.strip()
+        if key and (item == "-" or item.startswith("- ")) and block in ("open", "list"):
+            if front[key] is None:
+                front[key] = []
+            front[key].append(_fm_value(item[1:], where))
+            block = "list"
+            continue
+        if key and line[0].isspace() and block in (">", "|", "open"):
+            if front[key] is None:
+                front[key], block = "", ">"
+            sep = "\n" if block == "|" else " "
+            front[key] = (front[key] + sep + item) if front[key] else item
+            continue
+        raise ValueError(f"{where}: cannot read {line.strip()[:60]!r}. Use 'key: value'.")
+    body = "\n".join(lines[end + 1:]).strip()
+    return front, body
+
+
+STAGE_KEYS = ("name", "icon", "description", "skill", "skill_path", "gate", "source")
+PROFILE_KEYS = ("name", "description", "stages", "source")
+
+
+def stage_file_text(st: dict) -> str:
+    front = [("name", st["name"]), ("icon", st.get("icon") or "sparkle"),
+             ("description", st.get("description", ""))]
+    if st.get("skill"):
+        front.append(("skill", st["skill"]))
+    if st.get("skill_path"):
+        front.append(("skill_path", st["skill_path"]))
+    front.append(("gate", st.get("gate") is True))
+    if st.get("source"):
+        front.append(("source", st["source"]))
+    return fm_write(front, st.get("instructions", ""))
+
+
+def profile_file_text(pr: dict) -> str:
+    front = [("name", pr["name"]), ("description", pr.get("description", "")), ("stages", list(pr["stages"]))]
+    if pr.get("source"):
+        front.append(("source", pr["source"]))
+    return fm_write(front, pr.get("notes", ""))
+
+
+def settings_text(default_profile: str, skill_dirs: list) -> str:
+    return json.dumps({"default_profile": default_profile, "skill_dirs": skill_dirs}, indent=1) + "\n"
+
+
+def read_flows_folder(folder: Path) -> tuple[dict, list[str]]:
+    """(raw flows, problems). A bad file is a problem, not an error."""
+    problems: list[str] = []
+    raw: dict = {"stages": {}, "profiles": {}, "default_profile": "", "skill_dirs": []}
+    settings = folder / "settings.json"
+    if settings.exists():
+        try:
+            data = json.loads(settings.read_text(encoding="utf-8"))
+            raw["default_profile"] = data.get("default_profile") or ""
+            raw["skill_dirs"] = data.get("skill_dirs") or []
+        except (OSError, ValueError, AttributeError) as e:
+            problems.append(f"settings.json: {e}")
+    for kind, keys in (("stages", STAGE_KEYS), ("profiles", PROFILE_KEYS)):
+        for path in sorted((folder / kind).glob("*.md")):
+            rel = f"{kind}/{path.name}"
+            if not FLOW_ID_RE.match(path.stem):
+                problems.append(f"{rel}: the file name must be an ID (a-z, 0-9, _ and -, then .md)")
+                continue
+            try:
+                front, body = fm_read(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError) as e:
+                problems.append(f"{rel}: {e}")
+                continue
+            unknown = sorted(set(front) - set(keys))
+            if unknown:
+                problems.append(f"{rel}: unknown keys {', '.join(unknown)} (they are ignored)")
+            if not isinstance(front.get("name"), str) or not front["name"].strip():
+                problems.append(f"{rel}: 'name' is missing")
+                continue
+            if kind == "stages":
+                if "gate" in front and not isinstance(front["gate"], bool):
+                    problems.append(f"{rel}: 'gate' must be true or false")
+                if front.get("icon") and front["icon"] not in STAGE_ICONS:
+                    problems.append(f"{rel}: unknown icon {front['icon']!r} (the app shows 'sparkle')")
+                raw["stages"][path.stem] = {**front, "instructions": body}
+            else:
+                order = front.get("stages")
+                if not isinstance(order, list):
+                    problems.append(f"{rel}: 'stages' must be a list of stage IDs")
+                    order = []
+                raw["profiles"][path.stem] = {**front, "stages": [str(x) for x in order], "notes": body}
+    for pid, pr in raw["profiles"].items():
+        missing = [s for s in pr["stages"] if s not in raw["stages"]]
+        if missing:
+            problems.append(f"profiles/{pid}.md: no stage file for {', '.join(missing)}")
+    if raw["default_profile"] and raw["default_profile"] not in raw["profiles"]:
+        problems.append(f"settings.json: there is no profile {raw['default_profile']!r}")
+    return raw, problems
+
+
+def _seed_raw() -> dict:
+    """The flows before the folder exists: the old flows.json, else the default file."""
+    for path in (flows_path(), default_flows_path()):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            normalize_flows(raw)
+            return raw
+        except (OSError, ValueError, AttributeError):
+            continue
+    return builtin_flows()
+
+
+def load_flows_full() -> tuple[dict, str, list[str]]:
+    """(flows, where they came from, problems)."""
+    folder = flows_dir()
+    if folder.is_dir():
+        raw, problems = read_flows_folder(folder)
+        try:
+            return normalize_flows(raw), str(folder), problems
+        except ValueError as e:
+            problems.append(f"{folder}: {e}")
+            return normalize_flows(builtin_flows()), f"built-in flow ({'; '.join(problems)})", problems
     problems = []
     for path in (flows_path(), default_flows_path()):
         try:
             with path.open(encoding="utf-8") as f:
-                return normalize_flows(json.load(f)), str(path)
+                return normalize_flows(json.load(f)), str(path), problems
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as e:
             problems.append(f"{path}: {e}")
     where = "built-in flow" + (f" ({'; '.join(problems)})" if problems else "")
-    return normalize_flows(builtin_flows()), where
+    return normalize_flows(builtin_flows()), where, problems
+
+
+def load_flows() -> tuple[dict, str]:
+    """(flows, where they came from). The folder, else the old file, else the default file."""
+    flows, where, _ = load_flows_full()
+    return flows, where
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def ensure_flows_folder() -> Path:
+    """Make the flows folder from the old flows.json or the default flows, one time."""
+    folder = flows_dir()
+    if folder.is_dir():
+        return folder
+    raw = _seed_raw()
+    tmp = Path(tempfile.mkdtemp(prefix=f".{folder.name}.", dir=_mkdirs(folder.parent)))
+    stages = {sid: clean_stage(st) for sid, st in (raw.get("stages") or {}).items()
+              if isinstance(sid, str) and FLOW_ID_RE.match(sid) and isinstance(st, dict)}
+    for sid, st in stages.items():
+        if st["name"]:
+            write_text_atomic(tmp / "stages" / f"{sid}.md", stage_file_text(st))
+    for pid, pr in (raw.get("profiles") or {}).items():
+        if isinstance(pid, str) and FLOW_ID_RE.match(pid) and isinstance(pr, dict):
+            order = [x for x in pr.get("stages") or [] if x in stages and stages[x]["name"]]
+            data = {"name": _text(pr.get("name"), 80) or pid, "description": _text(pr.get("description"), 300),
+                    "stages": order[:MAX_STAGES], "source": clean_source(pr.get("source"))}
+            write_text_atomic(tmp / "profiles" / f"{pid}.md", profile_file_text(data))
+    write_text_atomic(tmp / "settings.json",
+                      settings_text(raw.get("default_profile") or "", raw.get("skill_dirs") or []))
+    try:
+        os.rename(tmp, folder)
+    except OSError:          # another program made the folder at the same time
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not folder.is_dir():
+            raise
+    legacy = flows_path()
+    if legacy.exists():
+        with contextlib.suppress(OSError):
+            legacy.rename(legacy.with_name(legacy.name + ".migrated"))
+    return folder
+
+
+def _mkdirs(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def get_profile(profile_id: Any = None) -> tuple[str, dict, dict]:
@@ -547,6 +859,238 @@ def tool_flow_get(args: dict) -> str:
         out["stages"].append({"n": i, "id": sid, **{k: st[k] for k in (
             "name", "description", "gate", "skill", "skill_path", "instructions")}})
     return json.dumps(out, ensure_ascii=False, indent=1)
+
+
+# ---- Make flows (for agents: the create-flow skill) ----
+
+def _skill_roots() -> list[tuple[str, Path]]:
+    """(where, folder) pairs that can hold <name>/SKILL.md, in the order Claude Code uses them."""
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    roots = []
+    proj = project_dir()
+    if proj:
+        roots += [("project", Path(proj) / ".claude" / "skills"), ("project", Path(proj) / "skills")]
+    roots.append(("personal", claude / "skills"))
+    with contextlib.suppress(ValueError):
+        for d in load_flows()[0]["skill_dirs"]:
+            roots.append(("added folder", Path(d)))
+    plugins = claude / "plugins"
+    if plugins.is_dir():
+        for dirpath, dirnames, _ in os.walk(plugins):
+            depth = len(Path(dirpath).relative_to(plugins).parts)
+            dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules") and depth < 6]
+            if Path(dirpath).name == "skills":
+                roots.append(("plugin", Path(dirpath)))
+                dirnames[:] = []
+    return roots
+
+
+def _skill_name(path: Path) -> str:
+    with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+        name = fm_read(path.read_text(encoding="utf-8")[:20000])[0].get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return path.parent.name
+
+
+def find_skills(limit: int = 300) -> list[dict]:
+    found, seen = [], set()
+    for where, root in _skill_roots():
+        try:
+            entries = sorted(root.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            path = entry / "SKILL.md"
+            if path.is_file() and str(path) not in seen:
+                seen.add(str(path))
+                found.append({"name": _skill_name(path), "where": where, "path": str(path)})
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+def find_skill_path(name: str) -> str:
+    for s in find_skills():
+        if s["name"] == name or Path(s["path"]).parent.name == name:
+            return s["path"]
+    return ""
+
+
+def _check_id(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not FLOW_ID_RE.match(value):
+        raise ToolError(f"{what} must be an ID: 1 to 64 characters, a-z, 0-9, '_' and '-', "
+                        "and it starts with a letter or digit. Example: 'unit-test-first'.")
+    return value
+
+
+def _check_long(value: Any, name: str, limit: int, required: bool = False) -> str:
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise ToolError(f"{name} must be text.")
+    value = value.strip()
+    if required and not value:
+        raise ToolError(f"{name} is necessary.")
+    if len(value) > limit:
+        raise ToolError(f"{name} is {len(value)} characters. The maximum is {limit}. Make it shorter.")
+    return value
+
+
+def _flows_or_error() -> tuple[dict, Path]:
+    folder = ensure_flows_folder()
+    raw, _ = read_flows_folder(folder)
+    return raw, folder
+
+
+def tool_flow_list(args: dict) -> str:
+    flows, where, problems = load_flows_full()
+    used: dict[str, list[str]] = {}
+    for pid, pr in flows["profiles"].items():
+        for sid in pr["stages"]:
+            used.setdefault(sid, []).append(pid)
+    out = {
+        "folder": str(flows_dir()),
+        "read_from": where,
+        "default_profile": flows["default_profile"],
+        "profiles": {pid: {"name": pr["name"], "description": pr["description"], "stages": pr["stages"],
+                           **({"from_marketplace": True} if pr.get("source") else {})}
+                     for pid, pr in flows["profiles"].items()},
+        "stages": {sid: {"name": st["name"], "icon": st["icon"], "description": st["description"],
+                         "skill": st["skill"], "gate": st["gate"], "used_by": used.get(sid, []),
+                         **({"from_marketplace": True} if st.get("source") else {})}
+                   for sid, st in flows["stages"].items()},
+        "problems": problems,
+        "icons": list(STAGE_ICONS),
+    }
+    if args.get("include_skills", True):
+        out["skills"] = [{"name": s["name"], "where": s["where"]} for s in find_skills()]
+    if args.get("include_instructions"):
+        for sid, st in flows["stages"].items():
+            out["stages"][sid]["instructions"] = st["instructions"]
+    return json.dumps(out, ensure_ascii=False, indent=1)
+
+
+def tool_stage_save(args: dict) -> str:
+    sid = _check_id(args.get("id"), "id")
+    name = _check_long(args.get("name"), "name", 80, required=True)
+    icon = _check_long(args.get("icon"), "icon", 40) or "sparkle"
+    if icon not in STAGE_ICONS:
+        raise ToolError(f"Unknown icon {icon!r}. Use one of: {', '.join(STAGE_ICONS)}.")
+    description = _check_long(args.get("description"), "description", 300, required=True)
+    instructions = _check_long(args.get("instructions"), "instructions", 8000)
+    skill = _check_long(args.get("skill"), "skill", 200)
+    skill_path = _check_long(args.get("skill_path"), "skill_path", 1000)
+    gate = args.get("gate", False)
+    if not isinstance(gate, bool):
+        raise ToolError("gate must be true or false.")
+    if not skill and not instructions:
+        raise ToolError("Give a skill or instructions (or both). Without them, Claude does not "
+                        "know how to do the stage.")
+    notes = []
+    if skill_path:
+        if not os.path.isabs(skill_path) or not Path(skill_path).is_file():
+            raise ToolError(f"skill_path {skill_path!r} is not a file. Give the full path of a SKILL.md, "
+                            "or give no skill_path: the server finds it from the skill name.")
+    elif skill:
+        skill_path = find_skill_path(skill)
+        notes.append(f"Found the skill at {skill_path}." if skill_path else
+                     f"No skill folder has the name {skill!r} on this computer. Claude looks for it "
+                     "by its name when the stage runs. Install the skill, or fix the name.")
+    raw, folder = _flows_or_error()
+    path = folder / "stages" / f"{sid}.md"
+    old = raw["stages"].get(sid)
+    if path.exists() and not args.get("replace"):
+        users = [p for p, pr in raw["profiles"].items() if sid in pr["stages"]]
+        raise ToolError(
+            f"The stage {sid!r} exists ({(old or {}).get('name', 'a file that cannot be read')}"
+            + (f", used by {', '.join(users)}" if users else "") + "). Ask the human, then call "
+            "stage_save again with replace=true to change it, or use a new id.")
+    stage = {"name": name, "icon": icon, "description": description, "skill": skill,
+             "skill_path": skill_path, "gate": gate, "instructions": instructions}
+    if old and clean_source(old.get("source")):
+        stage["source"] = clean_source(old["source"])
+    write_text_atomic(path, stage_file_text(stage))
+    users = [p for p, pr in raw["profiles"].items() if sid in pr["stages"]]
+    text = f"{'Changed' if old else 'Saved'} the stage {sid!r} in {path}."
+    if users:
+        text += f" The profiles {', '.join(users)} use it: they change too."
+    return " ".join([text, *notes])
+
+
+def tool_profile_save(args: dict) -> str:
+    pid = _check_id(args.get("id"), "id")
+    name = _check_long(args.get("name"), "name", 80, required=True)
+    description = _check_long(args.get("description"), "description", 300)
+    notes = _check_long(args.get("notes"), "notes", 8000)
+    order = args.get("stages")
+    if not isinstance(order, list) or not order or not all(isinstance(x, str) for x in order):
+        raise ToolError("stages must be a list of stage IDs, in order. Example: [\"requirements\", \"plan\"].")
+    if len(order) > MAX_STAGES:
+        raise ToolError(f"A profile can have a maximum of {MAX_STAGES} stages, not {len(order)}.")
+    raw, folder = _flows_or_error()
+    missing = [x for x in order if x not in raw["stages"]]
+    if missing:
+        raise ToolError(f"There is no stage {', '.join(map(repr, missing))}. Make it with stage_save first. "
+                        f"Stages: {', '.join(sorted(raw['stages']))}.")
+    path = folder / "profiles" / f"{pid}.md"
+    old = raw["profiles"].get(pid)
+    if path.exists() and not args.get("replace"):
+        raise ToolError(f"The profile {pid!r} exists ({(old or {}).get('name', 'a file that cannot be read')}). "
+                        "Ask the human, then call profile_save again with replace=true, or use a new id.")
+    profile = {"name": name, "description": description, "stages": order, "notes": notes}
+    if old and clean_source(old.get("source")) and old.get("stages") == order:
+        profile["source"] = clean_source(old["source"])
+    write_text_atomic(path, profile_file_text(profile))
+    text = f"{'Changed' if old else 'Saved'} the profile {pid!r} ({len(order)} stages) in {path}."
+    if args.get("make_default"):
+        write_text_atomic(folder / "settings.json", settings_text(pid, raw.get("skill_dirs") or []))
+        text += " It is now the default profile."
+    gates = [x for x in order if raw["stages"][x].get("gate") is True]
+    if not gates:
+        text += (" Warning: no stage in this profile has a human gate. The agent does all stages "
+                 "without a human approval.")
+    return text + f" Start a ticket with it: /do-ticket <TICKET> profile {pid}"
+
+
+def tool_flow_check(args: dict) -> str:
+    folder = flows_dir()
+    if not folder.is_dir():
+        flows, where, problems = load_flows_full()
+        return json.dumps({"folder": str(folder), "exists": False, "read_from": where, "problems": problems,
+                           "warnings": [], "ok": not problems}, indent=1)
+    raw, problems = read_flows_folder(folder)
+    warnings = []
+    flows = None
+    try:
+        flows = normalize_flows(raw)
+    except ValueError as e:
+        problems.append(f"No profile can be used: {e}")
+    for pid, pr in raw["profiles"].items():
+        if not pr["stages"]:
+            warnings.append(f"profiles/{pid}.md: no stages (do-ticket cannot use it)")
+    if flows:
+        used = {s for pr in flows["profiles"].values() for s in pr["stages"]}
+        for sid, st in flows["stages"].items():
+            if st["skill_path"] and not Path(st["skill_path"]).is_file():
+                problems.append(f"stages/{sid}.md: skill_path {st['skill_path']} does not exist")
+            if st["skill"] and not st["skill_path"] and not find_skill_path(st["skill"]):
+                warnings.append(f"stages/{sid}.md: the skill {st['skill']!r} is not installed here")
+            if not st["skill"] and not st["instructions"]:
+                warnings.append(f"stages/{sid}.md: no skill and no instructions")
+            if sid not in used:
+                warnings.append(f"stages/{sid}.md: no profile uses this stage")
+        for pid, pr in flows["profiles"].items():
+            if not any(flows["stages"][x]["gate"] for x in pr["stages"]):
+                warnings.append(f"profiles/{pid}.md: no human gate")
+            if len(set(pr["stages"])) != len(pr["stages"]):
+                warnings.append(f"profiles/{pid}.md: a stage is in the list two times (allowed, but the "
+                                "marketplace refuses such a flow)")
+    for path in folder.rglob("*"):
+        if path.is_file() and path.suffix not in (".md", ".json") and not path.name.startswith("."):
+            warnings.append(f"{path.relative_to(folder)}: not a stage, profile or settings file (ignored)")
+    return json.dumps({"folder": str(folder), "exists": True, "problems": problems, "warnings": warnings,
+                       "ok": not problems}, ensure_ascii=False, indent=1)
 
 
 def tool_ticket_step(args: dict) -> str:
@@ -966,12 +1510,80 @@ TOOLS: list[dict] = [
             "Read a flow profile: the stages of the do-ticket flow in order. Each stage has a "
             "name, a description, a skill that tells you how to do it, instructions, and 'gate' "
             "(a human must approve). Give no profile to get the default profile. The human edits "
-            "the profiles in the Ticket Progress app."),
+            "the profiles in the Ticket Progress app; agents use stage_save and profile_save."),
         "inputSchema": {
             "type": "object",
             "properties": {"profile": {"type": "string", "description": "Profile ID."}},
         },
         "fn": tool_flow_get,
+    },
+    {
+        "name": "flow_list",
+        "description": (
+            "List the flow profiles and the stage library (the stages that profiles can use), the "
+            "icons, the installed skills and the problems in the flow files. Call it before you "
+            "make or change a stage or a profile, so that you reuse stages."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_instructions": {"type": "boolean", "description": "Also give the instructions of each stage."},
+                "include_skills": {"type": "boolean", "description": "Give the installed skills (default true)."},
+            },
+        },
+        "fn": tool_flow_list,
+    },
+    {
+        "name": "stage_save",
+        "description": (
+            "Make or change a stage in the stage library. It writes stages/<id>.md in the flows "
+            "folder. The app shows it at once. A stage that exists is not changed unless "
+            "replace=true: ask the human first, because all profiles that use the stage change."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "a-z, 0-9, '_' and '-'. Example: 'hil-test'."},
+                "name": {"type": "string", "description": "Short name, max 80 characters."},
+                "description": {"type": "string", "description": "One sentence: the result of the stage. Max 300."},
+                "icon": {"type": "string", "description": "An icon name from flow_list. Default 'sparkle'."},
+                "skill": {"type": "string", "description": "The name of a skill that does the stage (optional)."},
+                "skill_path": {"type": "string", "description": "Full path of the SKILL.md. Leave empty: the server finds it."},
+                "gate": {"type": "boolean", "description": "true: a human must approve before the next stage."},
+                "instructions": {"type": "string", "description": "Markdown: how to do the stage, how to know it is done. Max 8000."},
+                "replace": {"type": "boolean", "description": "Change a stage that exists."},
+            },
+            "required": ["id", "name", "description"],
+        },
+        "fn": tool_stage_save,
+    },
+    {
+        "name": "profile_save",
+        "description": (
+            "Make or change a flow profile: an ordered list of stage IDs from the library. It "
+            "writes profiles/<id>.md in the flows folder. Make the stages first with stage_save. "
+            "A profile that exists is not changed unless replace=true (ask the human first)."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "a-z, 0-9, '_' and '-'. Example: 'bootloader-fix'."},
+                "name": {"type": "string", "description": "Short name, max 80 characters."},
+                "description": {"type": "string", "description": "When to use this profile. Max 300."},
+                "stages": {"type": "array", "items": {"type": "string"}, "description": "Stage IDs in order, 1 to 30."},
+                "notes": {"type": "string", "description": "Markdown notes for humans (why the profile is like this)."},
+                "make_default": {"type": "boolean", "description": "Make it the default profile."},
+                "replace": {"type": "boolean", "description": "Change a profile that exists."},
+            },
+            "required": ["id", "name", "stages"],
+        },
+        "fn": tool_profile_save,
+    },
+    {
+        "name": "flow_check",
+        "description": (
+            "Check the flow files: files that cannot be read, profiles with missing stages, skill "
+            "paths that do not exist, stages that no profile uses, profiles with no human gate. "
+            "Call it after you edit the files directly, and at the end of the create-flow skill."),
+        "inputSchema": {"type": "object", "properties": {}},
+        "fn": tool_flow_check,
     },
     {
         "name": "ticket_get",
@@ -1124,6 +1736,11 @@ def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "demo":
         demo(*(argv[2:3]))
         return 0
+    if len(argv) > 1 and argv[1] in ("check", "list"):
+        # For an agent that edits the flow files without the MCP tools.
+        text = tool_flow_check({}) if argv[1] == "check" else tool_flow_list({"include_skills": False})
+        print(text)
+        return 0 if argv[1] == "list" or json.loads(text)["ok"] else 1
     if len(argv) > 1 and argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0

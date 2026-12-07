@@ -1,11 +1,15 @@
-// The flow profiles: read, change and save flows.json. No GTK code here.
+// The flow profiles: read, change and save the flows folder. No GTK code here.
 //
-// flows.json (the MCP server reads the same file):
+// The flows folder (flowfiles.js has the file format; the MCP server and agents use the
+// same files). In memory, the data is:
 //   default_profile  the profile that do-ticket uses when the human names none
 //   skill_dirs       more folders to look for skills in
 //   stages           {id: {name, icon, description, skill, skill_path, gate, instructions, source}}
-//   profiles         {id: {name, description, stages: [stage id, ...], source}}   (the order of the flow)
+//   profiles         {id: {name, description, stages: [stage id, ...], notes, source}}   (the order of the flow)
 //   source           only for items from a marketplace: {server, type, name, version, stage}
+//
+// Before the folder exists, the app reads the old flows.json, else the default flows.
+// The first change makes the folder and renames flows.json to flows.json.migrated.
 //
 // A stage is in the library once. Many profiles can use it. A change to a stage
 // changes it in all profiles.
@@ -13,11 +17,17 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {hasIcon} from './icon-data.js';
+import * as Files from './flowfiles.js';
 
-export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const ID_RE = Files.ID_RE;
 export const MAX_STAGES = 30;
-const decoder = new TextDecoder();
 
+export function flowsDir() {
+    const custom = GLib.getenv('TICKET_PROGRESS_FLOWS_DIR');
+    return custom || GLib.build_filenamev([GLib.get_user_config_dir(), 'ticket-progress', 'flows']);
+}
+
+// The old single file. Read only, until the first change makes the folder.
 export function flowsPath() {
     return GLib.getenv('TICKET_PROGRESS_FLOWS') ||
         GLib.build_filenamev([GLib.get_user_config_dir(), 'ticket-progress', 'flows.json']);
@@ -81,6 +91,7 @@ export function normalize(raw) {
             name: text(pr.name, 80) || id,
             description: text(pr.description, 300),
             stages: (Array.isArray(pr.stages) ? pr.stages : []).filter(s => Object.hasOwn(stages, s)).slice(0, MAX_STAGES),
+            notes: text(pr.notes, 8000),
         }, pr.source);
     }
     let def = raw.default_profile;
@@ -131,68 +142,128 @@ export function guessIcon(...texts) {
 }
 
 export class FlowStore {
-    // onChange(store) is called after each change, and when another program changes the file.
+    // onChange(store) is called after each change, and when another program (an agent,
+    // the MCP server, an editor) changes the files.
     constructor(onChange) {
         this._onChange = onChange;
-        this._path = flowsPath();
-        this._lastText = null;
+        this._dir = flowsDir();
+        this._legacy = flowsPath();
+        this._monitors = [];
+        this._deleted = new Set();
         this.problem = '';
+        this.problems = [];
         this.load();
-        try {
-            this._monitor = Gio.File.new_for_path(this._path).monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, null);
-            this._monitor.connect('changed', () => {
-                const before = this._lastText;
-                if (this._readText(this._path) !== before) {
-                    this.load();
-                    this._onChange?.(this);
-                }
-            });
-        } catch (e) {
-            console.error(`Ticket Progress: cannot watch ${this._path}: ${e.message}`);
-        }
+        this._watch();
     }
 
+    // The flows folder (it can not exist yet).
     get path() {
-        return this._path;
+        return this._dir;
+    }
+
+    get folderExists() {
+        return GLib.file_test(this._dir, GLib.FileTest.IS_DIR);
     }
 
     destroy() {
-        this._monitor?.cancel();
-        this._monitor = null;
+        for (const m of this._monitors)
+            m.cancel();
+        this._monitors = [];
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = 0;
         this._onChange = null;
     }
 
-    _readText(path) {
-        try {
-            const [, bytes] = GLib.file_get_contents(path);
-            return decoder.decode(bytes);
-        } catch {
-            return null;
-        }
-    }
-
-    // The user file, else the default file. `fromDefault` = the user file does not exist yet.
-    load() {
-        this.problem = '';
-        const own = this._readText(this._path);
-        this._lastText = own;
-        if (own !== null) {
+    // Watch the config folder (the folder and flows.json are made there) and the folder
+    // and its stages/ and profiles/ folders. A change is read after a short wait, and
+    // only when the text of the files changed (not after the app's own writes).
+    _watch() {
+        for (const m of this._monitors)
+            m.cancel();
+        this._monitors = [];
+        const dirs = [GLib.path_get_dirname(this._dir)];
+        if (this.folderExists)
+            dirs.push(this._dir, ...['stages', 'profiles'].map(k => GLib.build_filenamev([this._dir, k])));
+        for (const dir of dirs) {
+            if (!GLib.file_test(dir, GLib.FileTest.IS_DIR))
+                continue;
             try {
-                this.data = normalize(JSON.parse(own));
-                this.fromDefault = false;
-                return;
+                const m = Gio.File.new_for_path(dir).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
+                m.connect('changed', () => this._changedOnDisk());
+                this._monitors.push(m);
             } catch (e) {
-                this.problem = `${this._path} cannot be read (${e.message}). The default flows are shown. ` +
-                    'A change in the app replaces the file.';
+                console.error(`Ticket Progress: cannot watch ${dir}: ${e.message}`);
             }
         }
-        const def = this._readText(defaultFlowsPath());
-        try {
-            this.data = normalize(JSON.parse(def ?? '{}'));
-        } catch {
-            this.data = normalize({});
+        this._watching = this.folderExists;
+    }
+
+    _changedOnDisk() {
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
+            this._timer = 0;
+            const now = this.folderExists ? Files.snapshot(this._dir) : Files.readText(this._legacy);
+            const before = this.folderExists ? this._disk : this._legacyText;
+            if (this.folderExists !== this._watching || !sameDisk(now, before)) {
+                this.load();
+                if (this.folderExists !== this._watching)
+                    this._watch();
+                this._onChange?.(this);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // The folder, else the old flows.json, else the default flows.
+    // `fromDefault` = there are no user files yet.
+    load() {
+        this.problems = [];
+        this._deleted.clear();
+        this._disk = new Map();
+        this._legacyText = null;
+        if (this.folderExists) {
+            const {raw, problems, disk} = Files.readFolder(this._dir, hasIcon);
+            this._disk = disk;
+            this.problems = problems;
+            this.data = normalize(raw);
+            this.fromDefault = false;
+            if (!this.profileIds().length) {
+                this.problems.push('There is no profile that can be read. The default flows are shown. ' +
+                    'A change in the app writes them to the folder.');
+                this.data = this._defaults();
+                this._rendered = new Map();   // write all files at the next change
+            } else {
+                this._rendered = Files.renderFiles(this.data);
+            }
+        } else {
+            const own = Files.readText(this._legacy);
+            this._legacyText = own;
+            let data = null;
+            if (own !== null) {
+                try {
+                    data = normalize(JSON.parse(own));
+                } catch (e) {
+                    this.problems.push(`${this._legacy} cannot be read (${e.message}). The default flows are shown.`);
+                }
+            }
+            this.data = data ?? this._defaults();
+            this.fromDefault = !data;
+            this._rendered = null;
         }
-        this.fromDefault = true;
+        this.problem = this.problems.length
+            ? `${this.problems.length === 1 ? 'A flow file has a problem' : `${this.problems.length} flow file problems`}: ` +
+              `${this.problems.slice(0, 3).join('; ')}${this.problems.length > 3 ? '; ...' : ''}`
+            : '';
+    }
+
+    _defaults() {
+        try {
+            return normalize(JSON.parse(Files.readText(defaultFlowsPath()) ?? '{}'));
+        } catch {
+            return normalize({});
+        }
     }
 
     // Many changes, one save (and one onChange) at the end.
@@ -209,18 +280,53 @@ export class FlowStore {
         }
     }
 
+    // Write only the files that the app changed. Files that the app did not read (an agent
+    // made them a moment ago, or they have a problem) stay as they are.
     save() {
         if (this._batch) {
             this._dirty = true;
             return;
         }
-        const json = `${JSON.stringify(this.data, null, 1)}\n`;
-        GLib.mkdir_with_parents(GLib.path_get_dirname(this._path), 0o700);
-        this._lastText = json;
-        GLib.file_set_contents(this._path, json);  // writes a temp file, then renames it
+        const files = Files.renderFiles(this.data);
+        if (!this.folderExists) {
+            Files.createFolder(this._dir, files);
+            this._disk = new Map(files);
+            if (GLib.file_test(this._legacy, GLib.FileTest.EXISTS)) {
+                try {
+                    Gio.File.new_for_path(this._legacy).move(Gio.File.new_for_path(`${this._legacy}.migrated`),
+                        Gio.FileCopyFlags.OVERWRITE, null, null);
+                } catch (e) {
+                    console.error(`Ticket Progress: cannot rename ${this._legacy}: ${e.message}`);
+                }
+            }
+            this._watch();
+        } else {
+            // Remember only what the app wrote: a file that another program changed a moment
+            // ago must still look changed, so that the app reads it.
+            for (const [rel, textIn] of files) {
+                if (this._rendered?.get(rel) !== textIn) {
+                    Files.writeFile(this._dir, rel, textIn);
+                    this._disk.set(rel, textIn);
+                }
+            }
+            for (const rel of this._deleted) {
+                if (!files.has(rel)) {
+                    Files.deleteFile(this._dir, rel);
+                    this._disk.delete(rel);
+                }
+            }
+        }
+        this._deleted.clear();
+        this._rendered = files;
         this.fromDefault = false;
-        this.problem = '';
+        this.problems = this.problems.filter(p => !/default flows are shown/.test(p));
+        this.problem = this.problems.length ? this.problem : '';
         this._onChange?.(this);
+    }
+
+    // The path of the file of a stage or a profile (for "Open the file").
+    fileOf(kind, id) {
+        return GLib.build_filenamev([this._dir, kind === 'stage' ? 'stages' : 'profiles', `${id}.md`]);
     }
 
     // ---- profiles ----
@@ -241,7 +347,7 @@ export class FlowStore {
         const taken = new Set(this.profileIds());
         const id = extra.id && ID_RE.test(extra.id) && !taken.has(extra.id) ? extra.id : makeId(extra.id || name, taken);
         this.data.profiles[id] = withSource({name: text(name, 80) || id, description: text(extra.description, 300),
-            stages: stages.filter(s => this.stage(s)).slice(0, MAX_STAGES)}, extra.source);
+            stages: stages.filter(s => this.stage(s)).slice(0, MAX_STAGES), notes: ''}, extra.source);
         if (!this.data.default_profile)
             this.data.default_profile = id;
         this.save();
@@ -257,6 +363,7 @@ export class FlowStore {
         if (!this.profile(id) || this.profileIds().length <= 1)
             return false;
         delete this.data.profiles[id];
+        this._deleted.add(`profiles/${id}.md`);
         if (this.data.default_profile === id)
             this.data.default_profile = this.profileIds()[0];
         this.save();
@@ -360,6 +467,7 @@ export class FlowStore {
         if (!this.stage(id))
             return;
         delete this.data.stages[id];
+        this._deleted.add(`stages/${id}.md`);
         for (const p of Object.values(this.data.profiles))
             p.stages = p.stages.filter(s => s !== id);
         this.save();
@@ -381,4 +489,10 @@ export class FlowStore {
         this.data.skill_dirs = this.data.skill_dirs.filter(d => d !== path);
         this.save();
     }
+}
+
+function sameDisk(a, b) {
+    if (a instanceof Map && b instanceof Map)
+        return a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
+    return a === b;
 }

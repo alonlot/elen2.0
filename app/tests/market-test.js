@@ -47,9 +47,10 @@ function read(p) {
     return decoder.decode(GLib.file_get_contents(p)[1]);
 }
 
-// A store on its own flows.json file, and its own ~/.claude.
+// A store on its own flows folder, and its own ~/.claude.
 function useHome(name) {
     GLib.setenv('TICKET_PROGRESS_FLOWS', path(name, 'flows.json'), true);
+    GLib.setenv('TICKET_PROGRESS_FLOWS_DIR', path(name, 'flows'), true);
     GLib.setenv('CLAUDE_CONFIG_DIR', path(name, 'claude'), true);
     return new FlowStore(null);
 }
@@ -136,9 +137,9 @@ try {
     ok(M.installedVersion(b, bob.url, 'skill', 'grill-me') === 1, 'installed version skill');
     ok((await anon.item('flow', 'tiny-flow')).downloads === 1, 'install is counted');
 
-    // The source stays after a reload of flows.json.
+    // The source stays after a reload of the flows folder.
     const b2 = new FlowStore(null);
-    ok(b2.profile('tiny-flow').source?.name === 'tiny-flow', 'source saved in flows.json');
+    ok(b2.profile('tiny-flow').source?.name === 'tiny-flow', 'source saved in the flows folder');
     b2.destroy();
 
     // ---- update: alice changes the flow and the skill, bob installs again ----
@@ -150,6 +151,7 @@ try {
     ok((await alice.upload('flow', 'tiny-flow', M.flowContent(a2, 'tiny_flow'))).version === 2, 'flow v2');
     a2.destroy();
     GLib.setenv('TICKET_PROGRESS_FLOWS', path('bob', 'flows.json'), true);
+    GLib.setenv('TICKET_PROGRESS_FLOWS_DIR', path('bob', 'flows'), true);
     GLib.setenv('CLAUDE_CONFIG_DIR', path('bob', 'claude'), true);
     plan = await M.planInstall(bob, b, 'flow', 'tiny-flow', 2);
     ok(plan.profile === 'tiny-flow' && plan.skills[0].state === 'update' && plan.skills[0].version === 2, 'plan: update');

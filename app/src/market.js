@@ -3,8 +3,8 @@
 //
 // Install:
 //   skill  ->  <CLAUDE_CONFIG_DIR or ~/.claude>/skills/<name>/  (with .marketplace.json)
-//   stage  ->  the stage library in flows.json, with "source"
-//   flow   ->  a profile and its stages in flows.json, with "source"
+//   stage  ->  the stage library in the flows folder, with "source"
+//   flow   ->  a profile and its stages in the flows folder, with "source"
 // A stage or a flow installs the skill versions that the server pinned at upload time.
 // The app does not trust the server: it checks the SHA-256 and the file paths again.
 import Gio from 'gi://Gio';
@@ -387,7 +387,7 @@ export function installSkill(server, v, {replace = false} = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Stages and flows in flows.json
+// Stages and flows in the flows folder
 // ---------------------------------------------------------------------------
 function sameSource(src, server, type, name, stage = undefined) {
     return !!src && src.server === server && src.type === type && src.name === name &&

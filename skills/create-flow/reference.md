@@ -1,0 +1,92 @@
+# Flow files
+
+The folder is `$XDG_CONFIG_HOME/ticket-progress/flows/` (normally
+`~/.config/ticket-progress/flows/`). Set `TICKET_PROGRESS_FLOWS_DIR` to use another folder.
+The Ticket Progress app, the MCP server and agents read and write the same files.
+
+```text
+flows/
+  settings.json            {"default_profile": "firmware", "skill_dirs": []}
+  stages/<stage-id>.md     one stage
+  profiles/<profile-id>.md one flow profile
+```
+
+The file name is the ID: 1 to 64 characters, `a-z`, `0-9`, `_` and `-`, and it starts with a
+letter or a digit.
+
+## Stage file
+
+```markdown
+---
+name: Bench test
+icon: chip
+description: The firmware passes the smoke test on the test board.
+skill: hardware-test
+skill_path: /home/me/.claude/skills/hardware-test/SKILL.md
+gate: false
+---
+
+Flash the build from the MR pipeline to the bench board.
+Run the smoke test. Attach the log to the MR.
+Done when: the smoke test passes. If it fails two times, call ticket_needs_human.
+```
+
+| Key | | |
+| --- | --- | --- |
+| `name` | necessary | Max 80 characters. |
+| `description` | | One sentence, max 300 characters. |
+| `icon` | | An icon name. Default `sparkle`. See the list below. |
+| `skill` | | The name of a skill that does the stage. |
+| `skill_path` | | The full path of the `SKILL.md`. `stage_save` finds it. |
+| `gate` | | `true`: a human must approve before the next stage. Default `false`. |
+| `source` | | Only for items from a marketplace. Do not write it. |
+
+The text after the front matter is the instructions (Markdown, max 8000 characters).
+
+## Profile file
+
+```markdown
+---
+name: Bootloader fix
+description: For small fixes in the bootloader. No Jira stage.
+stages:
+  - requirements
+  - plan
+  - implement
+  - cheap-checks
+  - hardware-test
+  - hand-over
+---
+
+Notes for humans: why this profile is like this.
+```
+
+`stages` is the order of the flow: 1 to 30 stage IDs. Each ID must have a file in
+`stages/`. A stage can be in the list two times, but the marketplace refuses such a flow.
+
+## Front matter rules
+
+The front matter is a small part of YAML:
+
+- `key: value` on one line. Quote a value that has `:`, `#`, starts with a digit or a
+  symbol, or is `true`, `false`, `yes`, `no` or `null`: `name: "Step 2: build"`.
+- Quoted text uses JSON rules (`"a \"b\" c"`). Single quotes also work (`'it''s'`).
+- Lists: `- item` lines under the key, or `[a, b]` on one line.
+- `>` or `|` for text on more lines.
+- `true` and `false` for `gate`.
+
+Other YAML (anchors, nested objects) is not supported. A file that cannot be read is shown as
+a problem in the app and in `flow_check`. The other files still work.
+
+## Icons
+
+requirements, ticket, plan, implement, test, checks, review, final, merge, pipeline, chip,
+flag, bug, doc, lock, rocket, package, person, wrench, eye, thread, target, branch, sparkle,
+clock, warn, skill, store, key
+
+## Check
+
+```bash
+python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py check   # exit code 1 = problems
+python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py list    # the flows as JSON
+```

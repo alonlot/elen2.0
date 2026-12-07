@@ -397,6 +397,10 @@ class FlowsWindow extends Adw.Window {
         const shareMenu = new Gio.Menu();
         shareMenu.append('Share to marketplace…', 'flows.share');
         menu.append_section(null, shareMenu);
+        const fileMenu = new Gio.Menu();
+        fileMenu.append('Open the file', 'flows.open-file');
+        fileMenu.append('Open the flows folder', 'flows.open-folder');
+        menu.append_section(null, fileMenu);
         this._profileMenu.menu_model = menu;
         this._contentHeader.pack_end(this._profileMenu);
         content.add_top_bar(this._contentHeader);
@@ -432,6 +436,8 @@ class FlowsWindow extends Adw.Window {
             ['new-stage', () => this._editStage(null, null)],
             ['stage-from-skill', () => this._stageFromSkill()],
             ['share', () => this._market.shareProfile(this._selected)],
+            ['open-file', () => this._openPath(this._store.fileOf('profile', this._selected))],
+            ['open-folder', () => this._openPath(this._store.path)],
         ]) {
             const a = new Gio.SimpleAction({name});
             a.connect('activate', fn);
@@ -789,6 +795,18 @@ class FlowsWindow extends Adw.Window {
     _newProfile() {
         this._select(this._store.addProfile('New flow'));
         this._toast('Profile added. Give it a name and add stages.');
+    }
+
+    // Open a flow file or the flows folder in the default app. Before the first change
+    // there is no folder: make it from the flows that the app shows.
+    _openPath(path) {
+        if (!this._store.folderExists)
+            this._store.save();
+        try {
+            new Gtk.FileLauncher({file: Gio.File.new_for_path(path)}).launch(this, null, null);
+        } catch (e) {
+            this._toast(`Cannot open ${path}: ${e.message}`);
+        }
     }
 
     _confirmDeleteProfile(id) {

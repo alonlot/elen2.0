@@ -56,9 +56,23 @@ Each MCP tool call asks for permission, unless a rule allows it. Add this rule t
 }
 ```
 
-The tools write only to the state folder. `flow_get` reads only flows.json (it gives the
-SKILL.md path, Claude reads the file). The tools cannot change code, run commands or send
-data to the network.
+The `ticket_*` tools write only to the state folder. `flow_get` and `flow_list` only read
+the flows folder (they give the SKILL.md path, Claude reads the file). `stage_save` and
+`profile_save` write stage and profile files in the flows folder. The tools cannot change
+code, run commands or send data to the network.
+
+A flow file tells Claude what to do in later tickets. With the rule `mcp__ticket-progress`,
+Claude can write flow files without a prompt. If you want a prompt for each flow change,
+allow the other tools by name and leave out `stage_save` and `profile_save`:
+
+```json
+"allow": ["mcp__ticket-progress__flow_get", "mcp__ticket-progress__flow_list",
+          "mcp__ticket-progress__flow_check", "mcp__ticket-progress__ticket_start",
+          "mcp__ticket-progress__ticket_step", "mcp__ticket-progress__ticket_criteria",
+          "mcp__ticket-progress__ticket_review_round", "mcp__ticket-progress__ticket_ci",
+          "mcp__ticket-progress__ticket_needs_human", "mcp__ticket-progress__ticket_log",
+          "mcp__ticket-progress__ticket_finish", "mcp__ticket-progress__ticket_get"]
+```
 
 When Claude reads a SKILL.md file that is not in the project, the Read tool can ask for
 permission. Allow it, or put the skills in `.claude/skills` of the project.

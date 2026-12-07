@@ -5,7 +5,8 @@ description: Does one software ticket from requirements to a merge request that 
 # Do ticket
 
 The stages of the work come from a **flow profile**. The human makes and orders the
-profiles in the Ticket Progress app. The ticket-progress MCP tools give you the profile
+profiles in the Ticket Progress app (or with the create-flow skill). Do not change a flow
+while you do a ticket. The ticket-progress MCP tools give you the profile
 and show your progress in the GNOME panel.
 
 ## Start

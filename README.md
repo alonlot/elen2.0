@@ -46,10 +46,44 @@ Open the flow editor with `ticket-progress --flows`, the "Flows" button in the a
 | --- | --- | --- |
 | ![Drag](docs/screenshots/flows-drag.png) | ![Stage](docs/screenshots/flows-stage.png) | ![Skills](docs/screenshots/flows-skills.png) |
 
-The profiles are saved in `${XDG_CONFIG_HOME:-~/.config}/ticket-progress/flows.json`. The
-MCP server reads the same file. Until you change something in the app, the server and the
-app use `default-flows.json` (two profiles: "Firmware ticket" with 10 stages and
-"Small change" with 7). Set `TICKET_PROGRESS_FLOWS` to use another file.
+### The flow files
+
+The flows are files, one for each stage and each profile, in
+`${XDG_CONFIG_HOME:-~/.config}/ticket-progress/flows/`:
+
+```text
+flows/
+  settings.json            {"default_profile": "firmware", "skill_dirs": []}
+  stages/plan.md           front matter (name, icon, description, skill, gate) + the instructions
+  profiles/firmware.md     front matter (name, description, stages: list of stage IDs) + notes
+```
+
+The app, the MCP server, an agent and a text editor all use the same files. The app sees a
+change on disk at once and shows the problems of a file that it cannot read in a banner. When
+the app saves, it writes only the files that it changed, and it deletes only the stages and
+profiles that you deleted in the app. A file that an agent made is not lost. The profile menu
+has "Open the file" and "Open the flows folder". The format is in
+[skills/create-flow/reference.md](skills/create-flow/reference.md).
+
+Until the first change, the server and the app use `default-flows.json` (two profiles:
+"Firmware ticket" with 10 stages and "Small change" with 7). If you have the old single file
+`flows.json`, the first change copies it to the folder and renames it to `flows.json.migrated`.
+Set `TICKET_PROGRESS_FLOWS_DIR` to use another folder.
+
+### Let an agent make flows
+
+The `create-flow` skill makes or changes stages and profiles with the MCP tools `flow_list`,
+`stage_save`, `profile_save` and `flow_check`. It asks you about the kind of ticket, the
+stages, the gates and the skills, reuses the library stages, writes the files and checks them.
+
+```bash
+cp -r skills/create-flow <your repo>/.claude/skills/      # or ~/.claude/skills/
+```
+
+Then in Claude Code: `/create-flow a flow for bootloader fixes with a bench test`. The
+tools do not overwrite a stage or a profile unless the agent gives `replace: true`, and the
+skill tells the agent to ask you first. They do not delete. Without the MCP server, an agent
+can edit the files and run `python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py check`.
 
 When a ticket starts, the server saves a copy of the profile's stages in the ticket. A
 change in the app does not change a ticket that runs. To use the new stages, start the
@@ -209,6 +243,10 @@ Remove: `./uninstall.sh`.
 | Tool | Use in the do-ticket flow |
 | --- | --- |
 | `flow_get` | The stages of a flow profile (or the default profile) in order, with the skill, the SKILL.md path, the instructions and the human gates. |
+| `flow_list` | All profiles and library stages (which profiles use each stage), the icons, the installed skills and the problems in the flow files. |
+| `stage_save` | Make or change a library stage (writes `stages/<id>.md`). Refuses an ID that exists without `replace`. Finds the SKILL.md from the skill name. |
+| `profile_save` | Make or change a profile from stage IDs (writes `profiles/<id>.md`). Refuses unknown stages, and an ID that exists without `replace`. `make_default`. |
+| `flow_check` | Problems (files that cannot be read, missing stages, missing SKILL.md files) and warnings (no human gate, unused stages, skills that are not installed). |
 | `ticket_start` | Start to show a ticket with a flow profile. Set the title, Jira link and branch. `reset` starts over. Links the T3 Code thread (or give `t3_thread_id`). |
 | `ticket_step` | Set a stage (by number or stage ID) to `active`, `done`, `failed`, or `waiting` (only on a human-gate stage). Going back to an earlier stage sets the later stages to pending again. |
 | `ticket_criteria` | The acceptance criteria and their status (`open`, `done`, `partial`, `missing`) with file:line. |
@@ -253,11 +291,14 @@ python3 -m unittest discover -s mcp -v
 ```bash
 python3 -m unittest discover -s marketplace -v   # the marketplace server
 gjs -m app/tests/market-test.js                    # the app's marketplace code against a real server
+gjs -m app/tests/flows-test.js                     # the flow files: app and server read and write the same files
 ```
 
 The MCP tests start the server as a subprocess and send it MCP messages over stdio. They also
-check the tools, the flow profiles (default file, own file, bad file, unknown profile, the
-copy of the stages in the ticket), the loop limits, the ticket ID check (no path traversal)
+check the tools, the flow profiles (default file, old flows.json, the migration to the
+folder, bad files, unknown profile, the copy of the stages in the ticket), the front matter
+reader and writer, the agent tools (`stage_save`, `profile_save`, `flow_check` and their
+refusals), the loop limits, the ticket ID check (no path traversal)
 and the T3 Code link (from the environment, from a parent process, dev builds, a new thread).
 
 ## Known limits
@@ -279,6 +320,12 @@ and the T3 Code link (from the environment, from a parent process, dev builds, a
   Shell 46. It was not tested with HTTPS from the app, or with many people.
 - A flow from the marketplace adds copies of its stages to your library. Two flows with the
   same stage give two stages.
+- When the app and an agent change the **same** stage or profile at the same time, the last
+  save wins. Changes to different files do not conflict.
+- The front matter reader is a small part of YAML (see the reference). Anchors and nested
+  objects are not supported.
+- The flows folder is for one user. Flows in a project folder (for example
+  `<repo>/.claude/flows`, shared with git) are not supported yet.
 - Skill discovery reads only the folders in the list above. Skills that Claude Code finds
   in other places (for example a managed policy folder) are not shown. Type the skill name
   by hand, or add the folder.

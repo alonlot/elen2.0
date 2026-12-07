@@ -68,12 +68,14 @@ Next steps:
     Remove it with the "Remove from panel" button.
     The app: "Ticket Progress" in the app grid, or: ticket-progress --ticket DEMO-42
  3. Make your flows: ticket-progress --flows   (or Ctrl+L in the app)
-    Your flows are saved in ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows.json
+    Your flows are files in ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows/
     Share and install flows, stages and skills: ticket-progress --market   (or Ctrl+M)
     A marketplace server for your team: see marketplace/README.md
  4. Copy the do-ticket skill to your repo (this does not replace your own skill):
     cp -r $REPO/skills/do-ticket <your repo>/.claude/skills/
     Then in Claude Code: /do-ticket PROJ-123   or   /do-ticket PROJ-123 profile small-change
+    To let Claude make flows: cp -r $REPO/skills/create-flow <your repo>/.claude/skills/
+    Then: /create-flow a flow for bootloader fixes
  5. To stop the permission prompt for each tool call, add this rule to the
     "permissions.allow" list in .claude/settings.json:  "mcp__ticket-progress"
 MSG
