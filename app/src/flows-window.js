@@ -1,4 +1,5 @@
 // The flow editor: profiles (flows) on the left, the stages of one profile on the right.
+// A second tab is the marketplace (market-view.js).
 // Drag a stage to change the order. A stage has an icon, a name, a description, a skill
 // that tells Claude how to do the stage, instructions, and "human gate".
 import Adw from 'gi://Adw?version=1';
@@ -10,6 +11,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {STAGE_ICONS} from './icon-data.js';
 import {FlowStore, MAX_STAGES, guessIcon} from './flows.js';
+import {MARKET_CSS, MarketView} from './market-view.js';
 import {findSkills, shortDescription, titleFromSkill} from './skills.js';
 import {gicon, hbox, img, lbl} from './ui.js';
 
@@ -337,18 +339,21 @@ class FlowsWindow extends Adw.Window {
         this._store = new FlowStore(() => this._refresh());
 
         const provider = new Gtk.CssProvider();
-        provider.load_from_string(CSS);
+        provider.load_from_string(CSS + MARKET_CSS);
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 
         this._toasts = new Adw.ToastOverlay();
-        this._split = new Adw.NavigationSplitView({min_sidebar_width: 250, max_sidebar_width: 320});
-        this._toasts.set_child(this._split);
+        this._split = new Adw.NavigationSplitView({min_sidebar_width: 290, max_sidebar_width: 340});
+        // Two tabs: the flows and the marketplace. Each sidebar has the tab switcher at the top.
+        this._stack = new Adw.ViewStack();
+        this._toasts.set_child(this._stack);
         this.set_content(this._toasts);
+        const switcher = () => new Adw.ViewSwitcher({stack: this._stack, policy: Adw.ViewSwitcherPolicy.WIDE});
 
         // ---- sidebar: profiles, then the stage library ----
         const side = new Adw.ToolbarView();
-        const sideHeader = new Adw.HeaderBar();
+        const sideHeader = new Adw.HeaderBar({title_widget: switcher()});
         const newProfile = new Gtk.Button({icon_name: 'list-add-symbolic', tooltip_text: 'New profile'});
         newProfile.connect('clicked', () => this._newProfile());
         sideHeader.pack_start(newProfile);
@@ -389,6 +394,9 @@ class FlowsWindow extends Adw.Window {
         menu.append('Use as default', 'flows.default');
         menu.append('Duplicate', 'flows.duplicate');
         menu.append('Delete', 'flows.delete');
+        const shareMenu = new Gio.Menu();
+        shareMenu.append('Share to marketplace…', 'flows.share');
+        menu.append_section(null, shareMenu);
         this._profileMenu.menu_model = menu;
         this._contentHeader.pack_end(this._profileMenu);
         content.add_top_bar(this._contentHeader);
@@ -400,6 +408,22 @@ class FlowsWindow extends Adw.Window {
         this._contentPage = new Adw.NavigationPage({title: 'Profile', child: content});
         this._split.set_content(this._contentPage);
 
+        this._market = new MarketView({
+            window: this,
+            store: this._store,
+            switcher,
+            projectDirs: () => this._projectDirs(),
+            toast: (text, action) => this._toast(text, action),
+            openProfile: id => {
+                this._stack.visible_child_name = 'flows';
+                this.showProfile(id);
+            },
+            showMarket: category => this.showMarket(category),
+            pickSkill: onPick => new SkillPicker(this._store, this._projectDirs, onPick).present(this),
+        });
+        this._stack.add_titled_with_icon(this._split, 'flows', 'Flows', 'view-list-bullet-symbolic');
+        this._stack.add_titled_with_icon(this._market, 'market', 'Marketplace', 'system-software-install-symbolic');
+
         const group = new Gio.SimpleActionGroup();
         for (const [name, fn] of [
             ['default', () => this._store.setDefault(this._selected)],
@@ -407,6 +431,7 @@ class FlowsWindow extends Adw.Window {
             ['delete', () => this._confirmDeleteProfile(this._selected)],
             ['new-stage', () => this._editStage(null, null)],
             ['stage-from-skill', () => this._stageFromSkill()],
+            ['share', () => this._market.shareProfile(this._selected)],
         ]) {
             const a = new Gio.SimpleAction({name});
             a.connect('activate', fn);
@@ -431,8 +456,14 @@ class FlowsWindow extends Adw.Window {
         this._split.show_content = true;
     }
 
-    _toast(text) {
-        this._toasts.add_toast(new Adw.Toast({title: text, timeout: 4}));
+    // action: [label, function] for a button in the toast.
+    _toast(text, action = null) {
+        const toast = new Adw.Toast({title: GLib.markup_escape_text(text, -1), timeout: action ? 6 : 4});
+        if (action) {
+            toast.button_label = action[0];
+            toast.connect('button-clicked', action[1]);
+        }
+        this._toasts.add_toast(toast);
     }
 
     _refresh() {
@@ -492,7 +523,7 @@ class FlowsWindow extends Adw.Window {
         }
         const isProfile = !!this._selected;
         this._profileMenu.visible = isProfile;
-        for (const name of ['default', 'duplicate', 'delete'])
+        for (const name of ['default', 'duplicate', 'delete', 'share'])
             this._actions.lookup_action(name).enabled = isProfile;
         if (isProfile) {
             this._actions.lookup_action('default').enabled = this._selected !== store.defaultProfile;
@@ -565,6 +596,8 @@ class FlowsWindow extends Adw.Window {
             parts.push(`skill: ${st.skill}`);
         else if (st.instructions)
             parts.push('instructions only');
+        if (st.source)
+            parts[parts.length - 1] += ` · marketplace, version ${st.source.version}`;
         return parts.filter(Boolean).join('\n');
     }
 
@@ -596,6 +629,7 @@ class FlowsWindow extends Adw.Window {
         act('down', () => this._store.moveStage(profileId, index, index + 1), index < count - 1);
         act('top', () => this._store.moveStage(profileId, index, 0), index > 0);
         act('remove', () => this._store.removeStageAt(profileId, index));
+        act('share', () => this._market.shareStage(sid));
         row.insert_action_group('stage', actions);
         const menu = new Gio.Menu();
         menu.append('Edit stage', 'stage.edit');
@@ -605,6 +639,7 @@ class FlowsWindow extends Adw.Window {
         move.append('Move to top', 'stage.top');
         menu.append_section(null, move);
         const rm = new Gio.Menu();
+        rm.append('Share to marketplace…', 'stage.share');
         rm.append('Remove from profile', 'stage.remove');
         menu.append_section(null, rm);
         row.add_suffix(new Gtk.MenuButton({icon_name: 'view-more-symbolic', menu_model: menu,
@@ -723,6 +758,7 @@ class FlowsWindow extends Adw.Window {
             row.add_prefix(img(st.icon, used.length ? 'active' : 'muted', 30));
             if (st.gate)
                 row.add_suffix(tag('HUMAN'));
+            row.add_suffix(iconButton('send-to-symbolic', 'Share to marketplace', () => this._market.shareStage(sid)));
             row.add_suffix(iconButton('user-trash-symbolic', 'Delete stage', () => this._confirmDeleteStage(sid)));
             row.connect('activated', () => this._editStage(sid, null));
             group.add(row);
@@ -787,8 +823,20 @@ class FlowsWindow extends Adw.Window {
         dialog.present(this);
     }
 
+    // The marketplace tab: flow, stage, skill, mine or account.
+    showMarket(category = null) {
+        this._stack.visible_child_name = 'market';
+        if (category)
+            this._market.show(category);
+    }
+
+    get market() {
+        return this._market;
+    }
+
     // For tests and for "ticket-progress --flows <profile>".
     showProfile(id) {
+        this._stack.visible_child_name = 'flows';
         if (id === '' || this._store.profile(id))
             this._select(id);
     }

@@ -14,7 +14,7 @@ say() { printf '\033[96m▸ %s\033[0m\n' "$*"; }
 
 # The app needs GJS with GTK 4 and libadwaita (installed by default on Ubuntu 24.04 GNOME).
 MISSING=()
-for pkg in gjs gir1.2-gtk-4.0 gir1.2-adw-1; do
+for pkg in gjs gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-soup-3.0; do
   dpkg -s "$pkg" >/dev/null 2>&1 || MISSING+=("$pkg")
 done
 if ((${#MISSING[@]})); then
@@ -69,6 +69,8 @@ Next steps:
     The app: "Ticket Progress" in the app grid, or: ticket-progress --ticket DEMO-42
  3. Make your flows: ticket-progress --flows   (or Ctrl+L in the app)
     Your flows are saved in ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows.json
+    Share and install flows, stages and skills: ticket-progress --market   (or Ctrl+M)
+    A marketplace server for your team: see marketplace/README.md
  4. Copy the do-ticket skill to your repo (this does not replace your own skill):
     cp -r $REPO/skills/do-ticket <your repo>/.claude/skills/
     Then in Claude Code: /do-ticket PROJ-123   or   /do-ticket PROJ-123 profile small-change

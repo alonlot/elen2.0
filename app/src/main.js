@@ -22,6 +22,8 @@ class TicketApp extends Adw.Application {
             'Show this ticket', 'ID');
         this.add_main_option('flows', 'f'.charCodeAt(0), GLib.OptionFlags.OPTIONAL_ARG, GLib.OptionArg.STRING,
             'Open the flow editor (on this profile, or "stages" for the stage library)', 'PROFILE');
+        this.add_main_option('market', 'm'.charCodeAt(0), GLib.OptionFlags.OPTIONAL_ARG, GLib.OptionArg.STRING,
+            'Open the marketplace (flow, stage, skill, mine or account)', 'PAGE');
         GLib.set_application_name('Ticket Progress');
 
         const quit = new Gio.SimpleAction({name: 'quit'});
@@ -30,6 +32,10 @@ class TicketApp extends Adw.Application {
         const flows = new Gio.SimpleAction({name: 'flows'});
         flows.connect('activate', () => this.openFlows());
         this.add_action(flows);
+        const market = new Gio.SimpleAction({name: 'market'});
+        market.connect('activate', () => this.openMarket());
+        this.add_action(market);
+        this.set_accels_for_action('app.market', ['<Control>m']);
         this.set_accels_for_action('app.flows', ['<Control>l']);
         this.set_accels_for_action('app.quit', ['<Control>q']);
         this.set_accels_for_action('win.refresh', ['F5', '<Control>r']);
@@ -54,11 +60,23 @@ class TicketApp extends Adw.Application {
         this._flows.present();
     }
 
+    openMarket(category = null) {
+        this.openFlows();
+        this._flows.showMarket(category);
+    }
+
     // Called in the first instance, also when a second "ticket-progress --ticket X" starts.
     vfunc_command_line(commandLine) {
         const options = commandLine.get_options_dict();
         const ticket = options.lookup_value('ticket', null)?.unpack() ?? null;
         const flows = options.lookup_value('flows', null);
+        const market = options.lookup_value('market', null);
+        if (market !== null) {
+            this._window ??= new TicketWindow(this);
+            this._window.present();
+            this.openMarket(market.unpack() || null);
+            return 0;
+        }
         if (flows !== null) {
             const profile = flows.unpack();
             if (!this._window) {

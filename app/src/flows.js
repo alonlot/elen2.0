@@ -3,8 +3,9 @@
 // flows.json (the MCP server reads the same file):
 //   default_profile  the profile that do-ticket uses when the human names none
 //   skill_dirs       more folders to look for skills in
-//   stages           {id: {name, icon, description, skill, skill_path, gate, instructions}}
-//   profiles         {id: {name, description, stages: [stage id, ...]}}   (the order of the flow)
+//   stages           {id: {name, icon, description, skill, skill_path, gate, instructions, source}}
+//   profiles         {id: {name, description, stages: [stage id, ...], source}}   (the order of the flow)
+//   source           only for items from a marketplace: {server, type, name, version, stage}
 //
 // A stage is in the library once. Many profiles can use it. A change to a stage
 // changes it in all profiles.
@@ -32,6 +33,24 @@ function text(value, limit) {
     return typeof value === 'string' ? value.trim().slice(0, limit) : '';
 }
 
+// Where a stage or a profile came from, when it came from a marketplace. Else null.
+export function cleanSource(src) {
+    if (!src || typeof src !== 'object' || typeof src.server !== 'string' || typeof src.name !== 'string' ||
+        !['flow', 'stage'].includes(src.type) || !Number.isInteger(src.version))
+        return null;
+    const out = {server: src.server.slice(0, 300), type: src.type, name: src.name.slice(0, 64), version: src.version};
+    if (typeof src.stage === 'string')
+        out.stage = src.stage.slice(0, 64);
+    return out;
+}
+
+function withSource(obj, src) {
+    const clean = cleanSource(src);
+    if (clean)
+        obj.source = clean;
+    return obj;
+}
+
 // Keep the valid parts only. Unlike the server, keep a profile with no stages:
 // the human can be in the middle of an edit. The server ignores empty profiles.
 export function normalize(raw) {
@@ -44,7 +63,7 @@ export function normalize(raw) {
         const name = text(st.name, 80);
         if (!name)
             continue;
-        stages[id] = {
+        stages[id] = withSource({
             name,
             icon: hasIcon(st.icon) ? st.icon : 'sparkle',
             description: text(st.description, 300),
@@ -52,17 +71,17 @@ export function normalize(raw) {
             skill_path: text(st.skill_path, 1000),
             gate: st.gate === true,
             instructions: text(st.instructions, 8000),
-        };
+        }, st.source);
     }
     const profiles = {};
     for (const [id, pr] of Object.entries(raw.profiles ?? {})) {
         if (!ID_RE.test(id) || !pr || typeof pr !== 'object')
             continue;
-        profiles[id] = {
+        profiles[id] = withSource({
             name: text(pr.name, 80) || id,
             description: text(pr.description, 300),
             stages: (Array.isArray(pr.stages) ? pr.stages : []).filter(s => Object.hasOwn(stages, s)).slice(0, MAX_STAGES),
-        };
+        }, pr.source);
     }
     let def = raw.default_profile;
     if (!Object.hasOwn(profiles, def))
@@ -176,7 +195,25 @@ export class FlowStore {
         this.fromDefault = true;
     }
 
+    // Many changes, one save (and one onChange) at the end.
+    batch(fn) {
+        this._batch = (this._batch ?? 0) + 1;
+        try {
+            return fn();
+        } finally {
+            this._batch -= 1;
+            if (!this._batch && this._dirty) {
+                this._dirty = false;
+                this.save();
+            }
+        }
+    }
+
     save() {
+        if (this._batch) {
+            this._dirty = true;
+            return;
+        }
         const json = `${JSON.stringify(this.data, null, 1)}\n`;
         GLib.mkdir_with_parents(GLib.path_get_dirname(this._path), 0o700);
         this._lastText = json;
@@ -199,9 +236,12 @@ export class FlowStore {
         return this.data.profiles[id] ?? null;
     }
 
-    addProfile(name = 'New flow', stages = []) {
-        const id = makeId(name, new Set(this.profileIds()));
-        this.data.profiles[id] = {name, description: '', stages: stages.filter(s => this.stage(s))};
+    // extra: {description, source, id (the wanted ID; another ID when it is taken)}
+    addProfile(name = 'New flow', stages = [], extra = {}) {
+        const taken = new Set(this.profileIds());
+        const id = extra.id && ID_RE.test(extra.id) && !taken.has(extra.id) ? extra.id : makeId(extra.id || name, taken);
+        this.data.profiles[id] = withSource({name: text(name, 80) || id, description: text(extra.description, 300),
+            stages: stages.filter(s => this.stage(s)).slice(0, MAX_STAGES)}, extra.source);
         if (!this.data.default_profile)
             this.data.default_profile = id;
         this.save();
@@ -231,6 +271,12 @@ export class FlowStore {
             p.name = fields.name.trim().slice(0, 80);
         if (typeof fields.description === 'string')
             p.description = fields.description.trim().slice(0, 300);
+        if (Array.isArray(fields.stages))
+            p.stages = fields.stages.filter(s => this.stage(s)).slice(0, MAX_STAGES);
+        if (fields.source !== undefined) {
+            delete p.source;
+            withSource(p, fields.source);
+        }
         this.save();
     }
 
@@ -281,14 +327,18 @@ export class FlowStore {
         return this.data.stages[id] ?? null;
     }
 
-    // Create (id = null) or change a stage. Returns its ID.
-    saveStage(id, fields) {
+    // Create (id = null) or change a stage. Returns its ID. wantedId: the ID for a new
+    // stage (another ID when it is taken). A change keeps the source when fields has none.
+    saveStage(id, fields, wantedId = '') {
         const name = text(fields.name, 80);
         if (!name)
             throw new Error('A stage must have a name.');
-        if (!id)
-            id = makeId(name, new Set(this.stageIds()));
-        this.data.stages[id] = {
+        if (!id) {
+            const taken = new Set(this.stageIds());
+            id = wantedId && ID_RE.test(wantedId) && !taken.has(wantedId) ? wantedId : makeId(wantedId || name, taken);
+        }
+        const source = fields.source !== undefined ? fields.source : this.data.stages[id]?.source;
+        this.data.stages[id] = withSource({
             name,
             icon: hasIcon(fields.icon) ? fields.icon : 'sparkle',
             description: text(fields.description, 300),
@@ -296,7 +346,7 @@ export class FlowStore {
             skill_path: text(fields.skill_path, 1000),
             gate: fields.gate === true,
             instructions: text(fields.instructions, 8000),
-        };
+        }, source);
         this.save();
         return id;
     }

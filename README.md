@@ -57,6 +57,49 @@ ticket again with `reset`.
 
 See [docs/do-ticket-progress.md](docs/do-ticket-progress.md) for the skill.
 
+## Marketplace
+
+![Marketplace](docs/screenshots/market.png)
+
+Share flows, stages and skills with your team, and install what other people share. The
+"Marketplace" tab is next to the "Flows" tab: `ticket-progress --market`, the store button
+in the app, or Ctrl+M. The server is a separate program in [marketplace/](marketplace/README.md).
+
+- **Browse:** flows, stages and skills, with search and sort (popular, new, name).
+  INSTALLED and UPDATE show what you have.
+- **Read before you install:** a flow shows all its stages and their instructions. A skill
+  shows all its files and the full SKILL.md. The skills that an item needs are listed, with
+  the pinned version and its owner.
+- **Install:**
+  - a skill goes to `~/.claude/skills/<name>/` (or `$CLAUDE_CONFIG_DIR/skills`), with a
+    `.marketplace.json` file that says where it came from.
+  - a stage goes to your stage library, and a flow becomes a profile with its stages.
+    Their skills install with them, and `skill_path` points to the installed SKILL.md.
+  - The app asks first. It shows what it adds and what it replaces. If you already have a
+    skill with the same name that is not from the marketplace, "Install" keeps your skill
+    and "Replace" moves your folder to `~/.local/share/ticket-progress/skill-backups/`.
+  - An installed flow is a normal profile: `/do-ticket PROJ-123 profile embedded-tdd`.
+    Install it again to get a new version. Your changes to its stages are then replaced.
+- **Share:** "Share to marketplace…" in the profile menu and in the stage menu, or
+  "My uploads" in the Marketplace tab. A check (a dry run on the server) shows the name, the
+  version, and the skills that the item needs. A skill that is only on your computer has a
+  "Share it first" button. For a skill, the app shows each file that it sends. Hidden files
+  (for example `.env`) and links are not sent.
+- **Account:** set the server address, then "Make account" (or paste a token from the
+  admin). The token is saved in `~/.config/ticket-progress/marketplace.json` (mode 0600).
+
+| A flow before the install | The install question | Share a flow |
+| --- | --- | --- |
+| ![Flow](docs/screenshots/market-flow.png) | ![Install](docs/screenshots/market-install.png) | ![Share](docs/screenshots/market-share.png) |
+
+**Safety.** A skill or the instructions of a stage tell Claude what to do, with your
+permissions. A bad upload can make Claude do bad things. Read it before you install it, and
+install from people that you trust. The app checks the SHA-256 of each version and the file
+paths of each skill again (no files outside the skill folder, no exec bit). This shows that
+the content did not change after the upload. It does not show that the content is safe. For
+a team server, use invite or closed registration and HTTPS: see
+[marketplace/README.md](marketplace/README.md).
+
 ## Icons
 
 Each stage has its own icon. You choose it in the stage editor. The icon color shows the stage status.
@@ -207,7 +250,12 @@ Open them with `gnome-extensions prefs ticket-progress@alonlot.github.io`.
 python3 -m unittest discover -s mcp -v
 ```
 
-The tests start the server as a subprocess and send it MCP messages over stdio. They also
+```bash
+python3 -m unittest discover -s marketplace -v   # the marketplace server
+gjs -m app/tests/market-test.js                    # the app's marketplace code against a real server
+```
+
+The MCP tests start the server as a subprocess and send it MCP messages over stdio. They also
 check the tools, the flow profiles (default file, own file, bad file, unknown profile, the
 copy of the stages in the ticket), the loop limits, the ticket ID check (no path traversal)
 and the T3 Code link (from the environment, from a parent process, dev builds, a new thread).
@@ -227,6 +275,10 @@ and the T3 Code link (from the environment, from a parent process, dev builds, a
   checked by the server.
 - The flow editor was tested in a headless GNOME Shell 46 with a virtual pointer (click,
   drag and drop, dialogs). It was not tested on a real desktop with a real mouse.
+- The marketplace was tested with the server on the same computer, and in a headless GNOME
+  Shell 46. It was not tested with HTTPS from the app, or with many people.
+- A flow from the marketplace adds copies of its stages to your library. Two flows with the
+  same stage give two stages.
 - Skill discovery reads only the folders in the list above. Skills that Claude Code finds
   in other places (for example a managed policy folder) are not shown. Type the skill name
   by hand, or add the folder.

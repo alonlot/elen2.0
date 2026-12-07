@@ -86,6 +86,15 @@ export const ICONS = {
     grip: '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     sparkle: '<path class="d" d="M12 2.5l2.3 6.2 6.2 2.3-6.2 2.3L12 19.5l-2.3-6.2L3.5 11l6.2-2.3z"/><path d="M19 17v4M17 19h4"/>',
+    // ---- marketplace ----
+    store: '<path d="M3.5 9.5L5 4h14l1.5 5.5"/><path class="d" d="M3.5 9.5a2.8 2.8 0 0 0 5.7 0 2.8 2.8 0 0 0 5.6 0 2.8 2.8 0 0 0 5.7 0z"/>' +
+        '<path d="M5 12.5V20h14v-7.5M10 20v-4.5h4V20"/>',
+    download: '<path d="M12 3.5v11M7.5 10l4.5 4.5 4.5-4.5"/><path class="d" d="M4 15.5V19a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-3.5"/>',
+    upload: '<path d="M12 14.5v-11M7.5 8L12 3.5 16.5 8"/><path class="d" d="M4 15.5V19a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 20 19v-3.5"/>',
+    skill: '<path class="d" d="M12 6.5C10 5 7 4.5 3.5 5v13.5c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.5z"/><path d="M12 6.5V20"/>',
+    check: '<circle class="d" cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16.5 9.5"/>',
+    copy: '<rect class="d" x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9A1.5 1.5 0 0 0 5 15.5h3.5"/>',
+    key: '<circle class="d" cx="8" cy="15" r="4.5"/><path d="M11.2 11.8L20 3M16.5 6.5l2.5 2.5M14 9l2 2"/>',
 };
 
 // Step number (1 to 10) to icon name. Unknown steps get a plain dot.
@@ -99,6 +108,7 @@ export const STAGE_ICONS = [
     'requirements', 'ticket', 'plan', 'implement', 'test', 'checks', 'review', 'final',
     'merge', 'pipeline', 'chip', 'flag', 'bug', 'doc', 'lock', 'rocket', 'package',
     'person', 'wrench', 'eye', 'thread', 'target', 'branch', 'sparkle', 'clock', 'warn',
+    'skill', 'store', 'key',
 ];
 
 export function hasIcon(name) {

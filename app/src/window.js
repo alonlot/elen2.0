@@ -92,6 +92,7 @@ class TicketWindow extends Adw.ApplicationWindow {
         const sideHeader = new Adw.HeaderBar();
         const menu = new Gio.Menu();
         menu.append('Flows', 'app.flows');
+        menu.append('Marketplace', 'app.market');
         menu.append('Refresh', 'win.refresh');
         menu.append('Quit', 'app.quit');
         sideHeader.pack_end(new Gtk.MenuButton({icon_name: 'open-menu-symbolic', menu_model: menu,
@@ -99,6 +100,8 @@ class TicketWindow extends Adw.ApplicationWindow {
         const flows = new Gtk.Button({child: hbox(6, img('steps', 'muted', 16), lbl('Flows')),
             tooltip_text: 'Edit the flow profiles (Ctrl+L)', action_name: 'app.flows'});
         sideHeader.pack_start(flows);
+        sideHeader.pack_start(new Gtk.Button({child: img('store', 'muted', 16), action_name: 'app.market',
+            tooltip_text: 'Marketplace: share and install flows, stages and skills (Ctrl+M)'}));
         sideView.add_top_bar(sideHeader);
         this._list = new Gtk.ListBox({css_classes: ['navigation-sidebar']});
         this._list.connect('row-selected', (_l, row) => {
