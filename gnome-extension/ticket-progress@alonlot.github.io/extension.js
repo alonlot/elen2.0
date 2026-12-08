@@ -97,9 +97,9 @@ export default class TicketProgressExtension extends Extension {
             let body = '';
             if (t.attention?.since) {
                 key = `${t.attention.kind}:${t.attention.since}`;
-                title = t.attention.kind === 'blocked'
-                    ? `${t.id}: Claude stopped and needs you`
-                    : `${t.id}: waiting for your approval`;
+                title = t.attention.kind === 'blocked' ? `${t.id}: Claude stopped and needs you`
+                    : t.attention.kind === 'question' ? `${t.id}: Claude asks you`
+                        : `${t.id}: waiting for your approval`;
                 body = String(t.attention.message ?? '');
             } else if (t.status === 'done' && t.finished) {
                 key = `done:${t.finished}`;

@@ -254,9 +254,31 @@ Remove: `./uninstall.sh`.
 | `ticket_review_round` | The verifier counts of one review round, and the blocking findings that stay open. |
 | `ticket_ci` | The draft MR link, the pipeline status, the CI fix pushes and the flaky jobs. |
 | `ticket_needs_human` | Claude stopped and needs you. Red banner and a notification. |
+| `ticket_ask` | A question to you with choice buttons and a recommended choice. The app shows it at the bottom of the ticket, with a text field. Waits up to `wait_seconds` (max 600) for your answer. |
+| `ticket_wait_answer` | Wait again for the answer to a question or to a human gate. |
+| `ticket_messages` | All the questions, answers and messages of a ticket. |
 | `ticket_log` | One line in the activity list. |
 | `ticket_finish` | The ticket is handed over. Summary of what was done and what was not done. |
 | `ticket_get` | Read the saved state (or a list of all tickets). Use it to continue after a restart. |
+
+### Questions and messages in the app
+
+Claude can ask you in the app, not only in the chat. This is for stages that need a long
+talk, for example the requirements interview, while Claude runs in a terminal or in T3 Code.
+
+- `ticket_ask` puts the question in the ticket. The app shows it at the bottom of the
+  ticket page: the choices are buttons, the recommended choice has a green line, and the
+  text field takes your own answer. A click on a choice sends it.
+- A human gate (`ticket_step` with `waiting`) is a question too, with "Approve" and
+  "Request changes". You can approve in the chat or in the app.
+- When there is no question, the text field sends a message to Claude for the current
+  stage. Claude gets it at its next ticket tool call: every ticket tool adds the new
+  messages to its result. A message cannot stop Claude in the middle of a long command.
+- The panel shows the question and an "Answer in app" button.
+
+How it works: the app writes each answer or message as a file in the hidden folder
+`<state dir>/.<ticket>.inbox/`. The MCP server reads the files under the ticket lock, puts
+them in the ticket file and deletes them. The app never writes the ticket file.
 
 ### Limits that the server enforces
 

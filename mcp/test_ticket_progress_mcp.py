@@ -6,6 +6,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -536,3 +538,95 @@ class FlowFilesTest(Base):
         js = (HERE.parent / "app" / "src" / "icon-data.js").read_text()
         block = re.search(r"STAGE_ICONS = \[(.*?)\]", js, re.S).group(1)
         self.assertEqual(tuple(re.findall(r"'([a-z-]+)'", block)), tp.STAGE_ICONS)
+
+
+class QuestionTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.ok("ticket_start")
+
+    def send(self, item, delay=0.0):
+        """What the app does: a new file in the inbox folder."""
+        def write():
+            time.sleep(delay)
+            box = self.dir / ".T-1.inbox"
+            box.mkdir(exist_ok=True)
+            (box / f"{time.time_ns()}-x.json").write_text(json.dumps(item))
+        if delay:
+            threading.Thread(target=write, daemon=True).start()
+        else:
+            write()
+
+    def test_ask_and_answer(self):
+        self.send({"kind": "answer", "question": "q1", "choices": ["Option B"], "text": "but keep it small"}, 1.0)
+        text = self.ok("ticket_ask", question="Which option?", recommended="Option A", wait_seconds=10,
+                       choices=[{"label": "Option A", "description": "safe"}, "Option B"])
+        self.assertIn("Choice: Option B", text)
+        self.assertIn("keep it small", text)
+        q = self.state()["questions"][0]
+        self.assertEqual(q["answer"]["choices"], ["Option B"])
+        self.assertIsNone(self.state()["attention"])
+        self.assertEqual(self.state()["status"], "active")
+        self.assertFalse((self.dir / ".T-1.inbox").exists() and list((self.dir / ".T-1.inbox").iterdir()))
+
+    def test_no_answer_then_wait(self):
+        text = self.ok("ticket_ask", question="Ready?", wait_seconds=0)
+        self.assertIn("No answer yet to q1", text)
+        st = self.state()
+        self.assertEqual(st["status"], "waiting")
+        self.assertEqual(st["attention"]["kind"], "question")
+        self.assertEqual(st["attention"]["question"], "q1")
+        self.send({"kind": "answer", "question": "q1", "text": "yes"})
+        self.assertIn("Text: yes", self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0))
+        self.assertTrue(self.call("ticket_wait_answer", question_id="q9", wait_seconds=0)[1])
+
+    def test_choices_are_checked(self):
+        for args, expect in ((dict(question="x", choices=["a", "a"]), "two times"),
+                             (dict(question="x", choices=["a"], recommended="b"), "recommended"),
+                             (dict(question="x", choices=[str(i) for i in range(9)]), "maximum"),
+                             (dict(question=""), "question")):
+            text, err = self.call("ticket_ask", wait_seconds=0, **args)
+            self.assertTrue(err, args)
+            self.assertIn(expect, text)
+        # A choice that the question does not have is ignored.
+        self.ok("ticket_ask", question="Pick", choices=["a", "b"], wait_seconds=0)
+        self.send({"kind": "answer", "question": "q1", "choices": ["zzz", "b", "a"]})
+        self.assertIn("Choice: b.", self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0))
+
+    def test_messages_go_with_the_next_tool_result(self):
+        self.ok("ticket_step", step=1, status="active")
+        self.send({"kind": "message", "text": "Use the HAL timer, not the busy loop.", "stage": 1})
+        self.send({"kind": "message", "text": "   "})
+        (self.dir / ".T-1.inbox" / "bad.json").write_text("{not json")
+        text = self.ok("ticket_log", text="working")
+        self.assertIn("MESSAGES FROM THE HUMAN", text)
+        self.assertIn("HAL timer", text)
+        self.assertEqual([m["text"] for m in self.state()["messages"]], ["Use the HAL timer, not the busy loop."])
+        self.assertNotIn("MESSAGES", self.ok("ticket_log", text="again"))
+        self.assertEqual(list((self.dir / ".T-1.inbox").iterdir()), [])
+        self.assertIn("No new messages", self.ok("ticket_messages"))
+        # An answer to a question that is not open is a message.
+        self.send({"kind": "answer", "question": "q7", "text": "late answer"})
+        self.assertIn("late answer", self.ok("ticket_messages"))
+
+    def test_gate_is_a_question(self):
+        gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        text = self.ok("ticket_step", step=gate, status="waiting", note="Approve the plan?")
+        self.assertIn("ticket_wait_answer", text)
+        q = self.state()["questions"][-1]
+        self.assertTrue(q["gate"])
+        self.assertEqual([c["label"] for c in q["choices"]], ["Approve", "Request changes"])
+        self.send({"kind": "answer", "question": q["id"], "choices": ["Approve"]})
+        self.assertIn("Choice: Approve", self.ok("ticket_wait_answer", question_id=q["id"], wait_seconds=0))
+        self.assertEqual(self.state()["status"], "active")
+        # Approved in the chat instead: the next step closes the open gate question.
+        self.ok("ticket_step", step=gate, status="waiting")
+        self.ok("ticket_step", step=gate, status="done")
+        self.assertTrue(all(x["answer"] for x in self.state()["questions"]))
+
+    def test_new_question_closes_the_old_one(self):
+        self.ok("ticket_ask", question="First?", wait_seconds=0)
+        self.ok("ticket_ask", question="Second?", wait_seconds=0)
+        qs = self.state()["questions"]
+        self.assertTrue(qs[0]["answer"]["skipped"])
+        self.assertIsNone(qs[1]["answer"])

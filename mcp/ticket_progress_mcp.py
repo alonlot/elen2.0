@@ -727,7 +727,7 @@ def derive_status(ticket: dict) -> str:
     attention = ticket.get("attention")
     if attention and attention.get("kind") == "blocked":
         return "blocked"
-    if attention and attention.get("kind") == "gate":
+    if attention and attention.get("kind") in ("gate", "question"):
         return "waiting"
     if ticket.get("finished"):
         return "done"
@@ -777,7 +777,7 @@ def clean_choice(value: Any, name: str, choices: tuple) -> str:
 
 def step_line(ticket: dict) -> str:
     done = sum(1 for s in ticket["steps"] if s["status"] == "done")
-    return f"{ticket['id']}: {done}/{len(ticket['steps'])} steps done, status {ticket['status']}."
+    return f"{ticket['id']}: {done}/{len(ticket['steps'])} steps done, status {derive_status(ticket)}."
 
 
 # ----------------------------------------------------------------------------
@@ -1134,15 +1134,21 @@ def tool_ticket_step(args: dict) -> str:
                 extra = f" Steps {', '.join(reopened)} are pending again and must run again."
             if t["attention"]:
                 t["attention"] = None
+            close_gate_questions(t)
         elif status == "waiting":
             t["current_step"] = n
-            set_attention(t, "gate", note or f"Step {n} ({step['name']}) needs human approval.")
+            qid = add_question(t, note or f"Step {n} ({step['name']}) needs human approval.",
+                               GATE_CHOICES, "Approve", gate=True)
+            extra = (f" The app and the panel show Approve and Request changes (question {qid}). "
+                     f"Call ticket_wait_answer with question_id {qid!r} to wait for the decision, "
+                     "or wait for the human in the chat.")
         elif status in ("done", "failed"):
             step["finished"] = now()
             if step["started"] is None:
                 step["started"] = step["finished"]
             if t["attention"] and t["attention"]["kind"] == "gate" and t["current_step"] == n:
                 t["attention"] = None
+                close_gate_questions(t)
         level = "error" if status == "failed" else "info"
         add_log(t, f"Step {n} {step['name']}: {status}" + (f" ({note})" if note else ""), level)
         line = step_line(t)
@@ -1270,6 +1276,209 @@ def tool_ticket_ci(args: dict) -> str:
         else:
             add_log(t, msg + ".", "error" if status == "failed" else "info")
     return result
+
+
+# ---- Questions and messages between the agent and the human ----
+# The agent writes a question into the ticket (ticket_ask). The app and the panel show it.
+# The human's answers and messages are files in the hidden inbox folder of the ticket:
+#   <state dir>/.<ticket>.inbox/<time>-<random>.json
+#   {"kind": "answer", "question": "q3", "choices": ["Approve"], "text": "...", "at": ...}
+#   {"kind": "message", "text": "...", "stage": 4, "at": ...}
+# The app only adds files there; it never writes the ticket file. The server reads the
+# files under the ticket lock, puts them in the ticket and deletes them.
+MAX_CHOICES = 8
+MAX_QUESTIONS = 50
+MAX_MESSAGES = 100
+DEFAULT_WAIT = 240
+GATE_CHOICES = [{"label": "Approve", "description": "Go on to the next stage."},
+                {"label": "Request changes", "description": "Change the result first. Say what in the text."}]
+
+
+def inbox_dir(ticket_id: str) -> Path:
+    path = ticket_path(ticket_id)
+    return path.parent / f".{ticket_id}.inbox"
+
+
+def inbox_files(ticket_id: str) -> list[Path]:
+    try:
+        return sorted(p for p in inbox_dir(ticket_id).iterdir()
+                      if p.suffix == ".json" and not p.name.startswith("."))
+    except OSError:
+        return []
+
+
+def _open_question(t: dict, qid: str) -> dict | None:
+    return next((q for q in t.get("questions", []) if q["id"] == qid and q.get("answer") is None), None)
+
+
+def consume_inbox(t: dict, ticket_id: str) -> list[dict]:
+    """Move the inbox files into the ticket (call it under the ticket lock).
+    Returns the new messages (an answer to no open question is a message too)."""
+    new = []
+    for path in inbox_files(ticket_id):
+        try:
+            item = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(item, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError, UnicodeDecodeError):
+            item = None
+        with contextlib.suppress(OSError):
+            path.unlink()
+        if item is None:
+            continue
+        text = item.get("text").strip()[:4000] if isinstance(item.get("text"), str) else ""
+        q = _open_question(t, item.get("question")) if item.get("kind") == "answer" else None
+        if q:
+            labels = [c["label"] for c in q["choices"]]
+            chosen = [c for c in (item.get("choices") or []) if c in labels][: len(labels) if q["multi"] else 1]
+            if not chosen and not text:
+                continue
+            q["answer"] = {"choices": chosen, "text": text, "at": now()}
+            att = t.get("attention") or {}
+            if att.get("question") == q["id"]:
+                t["attention"] = None
+            add_log(t, f"The human answered {q['id']}: {', '.join(chosen) or text[:80]}")
+            continue
+        if not text:
+            continue
+        sent = item.get("at")
+        sent = sent if isinstance(sent, (int, float)) and 0 < sent <= now() + 60 else now()
+        msg = {"at": sent, "text": text, "stage": item.get("stage") if isinstance(item.get("stage"), int) else None,
+               "delivered": now()}
+        t.setdefault("messages", []).append(msg)
+        t["messages"] = t["messages"][-MAX_MESSAGES:]
+        add_log(t, f"Message from the human: {text[:80]}")
+        new.append(msg)
+    return new
+
+
+def messages_text(msgs: list[dict]) -> str:
+    if not msgs:
+        return ""
+    lines = ["", "MESSAGES FROM THE HUMAN (sent in the Ticket Progress app; read them and act on them now):"]
+    for m in msgs:
+        lines.append(f"- {m['text']}")
+    return "\n".join(lines)
+
+
+def answer_text(q: dict) -> str:
+    a = q["answer"]
+    parts = [f"The human answered question {q['id']} ({q['text'][:120]!r})."]
+    if a["choices"]:
+        parts.append(f"Choice: {', '.join(a['choices'])}.")
+    if a["text"]:
+        parts.append(f"Text: {a['text']}")
+    return " ".join(parts)
+
+
+def wait_for_answer(ticket_id: str, qid: str, wait: int) -> str:
+    deadline = time.monotonic() + wait
+    got: list[dict] = []
+    while True:
+        answered = None
+        if inbox_files(ticket_id) or not got:
+            with locked_ticket(ticket_id) as t:
+                got += consume_inbox(t, ticket_id)
+                q = next((x for x in t.get("questions", []) if x["id"] == qid), None)
+                if q is None:
+                    raise ToolError(f"Ticket {ticket_id} has no question {qid!r}.")
+                if q.get("answer"):
+                    answered = answer_text(q)
+        if answered:
+            return answered + messages_text(got)
+        if time.monotonic() >= deadline:
+            return (f"No answer yet to {qid}. The question stays open in the app and the panel. "
+                    f"Call ticket_wait_answer with question_id {qid!r} to wait again. You can also "
+                    "tell the human in the chat that the question is in the app." + messages_text(got))
+        time.sleep(1)
+
+
+def _clean_choices(value: Any) -> list[dict]:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list):
+        raise ToolError("choices must be a list.")
+    if len(value) > MAX_CHOICES:
+        raise ToolError(f"Give a maximum of {MAX_CHOICES} choices.")
+    out = []
+    for c in value:
+        if isinstance(c, str):
+            c = {"label": c}
+        if not isinstance(c, dict):
+            raise ToolError("Each choice is a text or {label, description}.")
+        label = clean_text(c.get("label"), "choice label", limit=80, required=True)
+        if any(x["label"] == label for x in out):
+            raise ToolError(f"The choice {label!r} is there two times.")
+        out.append({"label": label, "description": clean_text(c.get("description"), "choice description", limit=300)})
+    return out
+
+
+def close_gate_questions(t: dict) -> None:
+    """The agent went on (for example the human approved in the chat): close the gate question."""
+    for q in t.get("questions", []):
+        if q.get("gate") and q.get("answer") is None:
+            q["answer"] = {"choices": [], "text": "", "at": now(), "skipped": True}
+
+
+def add_question(t: dict, text: str, choices: list[dict], recommended: str = "", multi: bool = False,
+                 gate: bool = False) -> str:
+    qs = t.setdefault("questions", [])
+    n = max([int(q["id"][1:]) for q in qs if q["id"][1:].isdigit()] + [0]) + 1
+    qid = f"q{n}"
+    # A new question replaces an open one: the agent asks only one at a time.
+    for q in qs:
+        if q.get("answer") is None:
+            q["answer"] = {"choices": [], "text": "", "at": now(), "skipped": True}
+    qs.append({"id": qid, "text": text, "choices": choices, "recommended": recommended, "multi": multi,
+               "gate": gate, "stage": t.get("current_step") or None, "asked": now(), "answer": None})
+    t["questions"] = qs[-MAX_QUESTIONS:]
+    set_attention(t, "gate" if gate else "question", text)
+    t["attention"]["question"] = qid
+    return qid
+
+
+def tool_ticket_ask(args: dict) -> str:
+    ticket_id = args.get("ticket_id")
+    text = clean_text(args.get("question"), "question", limit=2000, required=True)
+    choices = _clean_choices(args.get("choices"))
+    recommended = clean_text(args.get("recommended"), "recommended", limit=80)
+    if recommended and recommended not in [c["label"] for c in choices]:
+        raise ToolError("recommended must be the label of one of the choices.")
+    multi = args.get("multi") is True
+    wait = clean_int(args.get("wait_seconds", DEFAULT_WAIT), "wait_seconds", 0, 600)
+    with locked_ticket(ticket_id) as t:
+        qid = add_question(t, text, choices, recommended, multi)
+        add_log(t, f"Question {qid}: {text[:100]}")
+    return wait_for_answer(ticket_id, qid, wait)
+
+
+def tool_ticket_wait_answer(args: dict) -> str:
+    ticket_id = args.get("ticket_id")
+    qid = clean_text(args.get("question_id"), "question_id", limit=20, required=True)
+    wait = clean_int(args.get("wait_seconds", DEFAULT_WAIT), "wait_seconds", 0, 600)
+    return wait_for_answer(ticket_id, qid, wait)
+
+
+def tool_ticket_messages(args: dict) -> str:
+    ticket_id = args.get("ticket_id")
+    with locked_ticket(ticket_id) as t:
+        new = consume_inbox(t, ticket_id)
+        open_q = [q for q in t.get("questions", []) if q.get("answer") is None]
+    text = messages_text(new).strip() or "No new messages from the human."
+    if open_q:
+        text += f" Open question: {open_q[-1]['id']} (call ticket_wait_answer to wait for it)."
+    return text
+
+
+def deliver_messages(args: dict) -> str:
+    """After any tool call: the new messages of the human, as text for the tool result."""
+    ticket_id = args.get("ticket_id")
+    if not isinstance(ticket_id, str) or not TICKET_ID_RE.match(ticket_id) or not inbox_files(ticket_id):
+        return ""
+    if read_ticket(ticket_id) is None:
+        return ""
+    with locked_ticket(ticket_id) as t:
+        return messages_text(consume_inbox(t, ticket_id))
 
 
 def tool_ticket_needs_human(args: dict) -> str:
@@ -1457,13 +1666,60 @@ TOOLS: list[dict] = [
         "fn": tool_ticket_ci,
     },
     {
+        "name": "ticket_ask",
+        "description": (
+            "Ask the human a question in the Ticket Progress app and the GNOME panel, and wait "
+            "for the answer. Give choices when there are clear options, and your recommended "
+            "choice. The human can also write their own answer. Ask one question at a time. "
+            "If there is no answer in wait_seconds, the result says so: call ticket_wait_answer."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ticket_id": TICKET_ID,
+                "question": {"type": "string", "description": "The question, with the facts the human needs to answer."},
+                "choices": {"type": "array", "description": "Optional: up to 8 choices.",
+                            "items": {"type": "object", "properties": {
+                                "label": {"type": "string"}, "description": {"type": "string"}},
+                                "required": ["label"]}},
+                "recommended": {"type": "string", "description": "The label of your recommended choice."},
+                "multi": {"type": "boolean", "description": "The human can select more than one choice."},
+                "wait_seconds": {"type": "integer", "description": "How long to wait, 0 to 600. Default 240."},
+            },
+            "required": ["ticket_id", "question"],
+        },
+        "fn": tool_ticket_ask,
+    },
+    {
+        "name": "ticket_wait_answer",
+        "description": "Wait again for the answer to a question of ticket_ask (or of a human gate).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ticket_id": TICKET_ID,
+                "question_id": {"type": "string", "description": "For example q3."},
+                "wait_seconds": {"type": "integer", "description": "0 to 600. Default 240."},
+            },
+            "required": ["ticket_id", "question_id"],
+        },
+        "fn": tool_ticket_wait_answer,
+    },
+    {
+        "name": "ticket_messages",
+        "description": (
+            "Read the new messages that the human sent for the current stage in the app. The "
+            "other ticket tools also add new messages to their result. Call it before you end a "
+            "stage, and act on the messages."),
+        "inputSchema": {"type": "object", "properties": {"ticket_id": TICKET_ID}, "required": ["ticket_id"]},
+        "fn": tool_ticket_messages,
+    },
+    {
         "name": "ticket_needs_human",
         "description": (
             "Show in the panel that you stopped and need the human: a limit is reached, the "
             "same finding came back, a test or CI file looks wrong, the hook blocked an edit, "
             "a hardware test needs a forbidden action, or the bench is in the wrong state. "
             "The human gets a desktop notification. For the approval at a human-gate stage, "
-            "use ticket_step with status 'waiting' instead."),
+            "use ticket_step with status 'waiting' instead. To ask a question, use ticket_ask."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1604,7 +1860,10 @@ TOOLS_BY_NAME: dict[str, Callable[[dict], str]] = {t["name"]: t["fn"] for t in T
 def call_tool(name: str, args: dict) -> tuple[str, bool]:
     """Returns (text, is_error)."""
     try:
-        return TOOLS_BY_NAME[name](args or {}), False
+        text = TOOLS_BY_NAME[name](args or {})
+        if name not in ("ticket_ask", "ticket_wait_answer", "ticket_messages"):
+            text += deliver_messages(args or {})
+        return text, False
     except ToolError as e:
         return str(e), True
     except OSError as e:

@@ -28,12 +28,29 @@ and show your progress in the GNOME panel.
 3. Do the instructions of the stage. They are the rules of this flow, so they win when
    they do not agree with the skill.
 4. A stage with `gate: true` needs the human: `ticket_step` with status `waiting` and a
-   note that says what to approve. Show it in the chat. Stop and wait for the approval.
+   note that says what to approve. Show it in the chat too. Then `ticket_wait_answer`
+   with the question ID from the result. The human approves in the chat or in the app.
+   "Request changes" with a text: do the changes, then ask for the approval again.
+   If the wait ends with no answer, stop your turn and wait for the human.
 5. When the stage ends: `ticket_step` with `done` or `failed` and a short note with the
    result (for example "build ok, 2 tests added").
 
 Do the stages in the order of the profile, all of them. The human sets the order. If you
 think that a stage is wrong for this ticket, stop and ask.
+
+## Questions and messages
+The Ticket Progress app shows your questions with buttons and a text field, like the
+question tool in the chat. Use it in all stages that need the human, for example the
+requirements interview (grill-me):
+- `ticket_ask` with one question, 2 to 8 `choices` (label and description) and your
+  `recommended` label. Use `multi: true` when more than one answer is possible. Ask one
+  question at a time. Also write the question in the chat, because the human can answer
+  there too. Give `wait_seconds` (up to 600) to wait for the answer in the app.
+- No answer in the time: `ticket_wait_answer` again, or stop your turn. An answer in the
+  chat is also an answer. When you ask the next question, the server closes the old one.
+- The human can send a message for the current stage at any time. All ticket tools add
+  the new messages at the end of their result ("MESSAGES FROM THE HUMAN"). Read them and
+  act on them before you continue. `ticket_messages` gives all of them.
 
 ## Go back to an earlier stage
 When instructions say "go back to the <name> stage" (for example a CI fix goes back to

@@ -122,6 +122,18 @@ export class TicketStore {
                     console.error(`Ticket Progress: cannot remove ${name}: ${e.message}`);
             }
         }
+        // The answers and messages that the agent did not read (see app/src/inbox.js).
+        const inbox = this._dir.get_child(`.${id}.inbox`);
+        try {
+            const en = inbox.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+            let info;
+            while ((info = en.next_file(null)))
+                inbox.get_child(info.get_name()).delete(null);
+            en.close(null);
+            inbox.delete(null);
+        } catch {
+            // no inbox
+        }
     }
 
     destroy() {

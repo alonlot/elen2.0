@@ -174,7 +174,7 @@ class TicketIndicator extends PanelMenu.Button {
             this._ring.update(list);
             let text = `${str(shown.id)}  ${done}/${list.length}`;
             if (status === 'waiting')
-                text = `${str(shown.id)}  needs approval`;
+                text = `${str(shown.id)}  ${shown.attention?.kind === 'question' ? 'has a question' : 'needs approval'}`;
             else if (status === 'blocked')
                 text = `${str(shown.id)}  stopped`;
             const others = this._tickets.length - 1;
@@ -229,7 +229,7 @@ class TicketIndicator extends PanelMenu.Button {
             this._content.add_child(this._buildTabs(ticket));
         this._content.add_child(this._buildHeader(ticket));
         if (ticket.attention?.message)
-            this._content.add_child(this._buildAttention(ticket.attention));
+            this._content.add_child(this._buildAttention(ticket));
         if (ticket.status === 'done' && ticket.summary)
             this._content.add_child(this._buildBanner('done', 'flag', 'HANDED OVER', ticket.summary));
         this._content.add_child(this._buildSteps(ticket));
@@ -330,12 +330,40 @@ class TicketIndicator extends PanelMenu.Button {
         return box;
     }
 
-    _buildAttention(attention) {
+    _buildAttention(ticket) {
+        const attention = ticket.attention;
         const blocked = attention.kind === 'blocked';
-        return this._buildBanner(blocked ? 'blocked' : 'waiting',
+        const asks = attention.kind === 'question' || attention.kind === 'gate';
+        const q = asks && Array.isArray(ticket.questions)
+            ? ticket.questions.find(x => x?.id === attention.question && !x.answer) : null;
+        let text = str(attention.message);
+        const choices = Array.isArray(q?.choices) ? q.choices.filter(c => typeof c?.label === 'string') : [];
+        if (choices.length)
+            text += `\n${choices.map(c => `• ${c.label}${c.label === q.recommended ? ' (recommended)' : ''}`).join('\n')}`;
+        if (attention.since)
+            text += `\n${ago(attention.since)}`;
+        const banner = this._buildBanner(blocked ? 'blocked' : 'waiting',
             blocked ? 'status-blocked' : 'status-waiting',
-            blocked ? 'CLAUDE STOPPED AND NEEDS YOU' : 'WAITING FOR YOUR APPROVAL',
-            `${str(attention.message)}${attention.since ? `\n${ago(attention.since)}` : ''}`);
+            blocked ? 'CLAUDE STOPPED AND NEEDS YOU'
+                : attention.kind === 'question' ? 'CLAUDE ASKS YOU' : 'WAITING FOR YOUR APPROVAL',
+            text);
+        if (!q)
+            return banner;
+        // The answer is given in the app: it has the choice buttons and the text field.
+        const box = new St.BoxLayout({vertical: true, style_class: 'tp-ask-box'});
+        box.add_child(banner);
+        const answer = new St.Button({
+            style_class: 'tp-link answer',
+            can_focus: true,
+            x_align: Clutter.ActorAlign.END,
+            child: row('tp-link-box', icon('thread', 'white', 14), label('Answer in app', 'tp-link-label')),
+        });
+        answer.connect('clicked', () => {
+            this.menu.close();
+            this._actions.openApp(ticket.id);
+        });
+        box.add_child(answer);
+        return box;
     }
 
     _buildBanner(kind, iconName, title, text) {

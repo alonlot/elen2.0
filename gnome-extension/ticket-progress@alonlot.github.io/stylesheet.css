@@ -72,6 +72,10 @@
 .tp-banner.blocked .tp-banner-title { color: #ff545c; }
 .tp-banner.done { background-color: rgba(87, 212, 120, 0.13); border-color: #57d478; }
 .tp-banner.done .tp-banner-title { color: #57d478; }
+.tp-ask-box { spacing: 6px; }
+.tp-link.answer { background-color: #ffb840; }
+.tp-link.answer:hover, .tp-link.answer:focus { background-color: #ffc965; }
+.tp-link.answer .tp-link-label { color: #2b1d00; font-weight: bold; }
 
 /* sections */
 .tp-section { spacing: 3px; }
