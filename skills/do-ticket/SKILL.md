@@ -32,6 +32,9 @@ and show your progress in the GNOME panel.
    with the question ID from the result. The human approves in the chat or in the app.
    "Request changes" with a text: do the changes, then ask for the approval again.
    If the wait ends with no answer, stop your turn and wait for the human.
+   The server does not let you pass a gate without the answer of the human, and while a
+   question waits, a hook refuses edits and commands. A reply of the human in the chat is
+   saved as the answer: call `ticket_wait_answer` to read it into the ticket.
 5. When the stage ends: `ticket_step` with `done` or `failed` and a short note with the
    result (for example "build ok, 2 tests added").
 

@@ -58,11 +58,11 @@ export function removeInbox(stateDir, ticketId) {
     }
 }
 
-// The open question of a ticket (the one in ticket.attention), or null.
+// The question that waits for the human (the last one with no answer), or null. Not from
+// ticket.attention: ticket_needs_human replaces it, but the question stays open.
 export function openQuestion(ticket) {
-    const id = ticket?.attention?.question;
-    if (!id || !Array.isArray(ticket.questions))
+    if (!Array.isArray(ticket?.questions))
         return null;
-    const q = ticket.questions.find(x => x?.id === id);
-    return q && !q.answer && typeof q.text === 'string' ? q : null;
+    const q = ticket.questions.findLast(x => x && !x.answer);
+    return q && typeof q.text === 'string' ? q : null;
 }

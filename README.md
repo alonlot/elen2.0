@@ -276,6 +276,33 @@ talk, for example the requirements interview, while Claude runs in a terminal or
   messages to its result. A message cannot stop Claude in the middle of a long command.
 - The panel shows the question and an "Answer in app" button.
 
+### The gate hook: Claude must wait
+
+`install.sh` adds a Claude Code hook to `~/.claude/settings.json` (`--no-hook` to skip it).
+It works in the terminal and in T3 Code. Claude still runs where it runs now.
+
+- While a question or a human gate waits for you, Claude Code refuses the tools that change
+  things: Edit, Write, Bash, subagents and the tools of other MCP servers. Claude can still
+  read files, search, and use the ticket tools. The refusal tells Claude to wait.
+- A reply in the chat is also an answer: the hook saves it as the answer to the open
+  question. Type `approve` (or the label of a choice) to select that choice. A message that
+  starts with `/` is a command, not an answer.
+- The server refuses to pass a gate without your answer: no `done` on a gate step and no
+  later step before you approve, no new question while a gate waits, and no `reset`.
+  "Request changes" with a text: Claude must do the changes and ask again.
+- The hook knows the ticket of a Claude session from the ticket tool calls of that session.
+  Other sessions are not affected.
+
+What the hook cannot do:
+- Claude can end its turn and say "done" in the chat. It cannot change files while it waits.
+- Claude can skip the ticket tools completely. Then the hook does not know the ticket.
+- If the hook fails (for example a broken state file), it lets the tool call go on, so that
+  a bug does not stop all your Claude sessions. The error goes to the hook log of Claude Code.
+- T3 Code with its own Claude home reads only the project settings. Add the hook there:
+  `python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py install-hook <repo>/.claude/settings.json`.
+- Remove it: `python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py remove-hook`
+  (or `./uninstall.sh`). The first change keeps a copy: `settings.json.before-ticket-progress`.
+
 How it works: the app writes each answer or message as a file in the hidden folder
 `<state dir>/.<ticket>.inbox/`. The MCP server reads the files under the ticket lock, puts
 them in the ticket file and deletes them. The app never writes the ticket file.

@@ -10,6 +10,10 @@ MCP="$MCP_DIR/ticket_progress_mcp.py"
 APP_ID="io.github.alonlot.TicketProgress"
 APP_DIR="$MCP_DIR/app"
 
+# --no-hook: do not add the gate hook to ~/.claude/settings.json
+HOOK=1
+[[ "${1:-}" == "--no-hook" ]] && HOOK=0
+
 say() { printf '\033[96m▸ %s\033[0m\n' "$*"; }
 
 # The app needs GJS with GTK 4 and libadwaita (installed by default on Ubuntu 24.04 GNOME).
@@ -55,6 +59,13 @@ else
   echo "    claude mcp add --scope user ticket-progress -- python3 $MCP"
 fi
 
+if ((HOOK)); then
+  say "Gate hook in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json (remove: ./uninstall.sh)"
+  python3 "$MCP" install-hook
+else
+  say "No gate hook (--no-hook). Add it later with: python3 $MCP install-hook"
+fi
+
 gnome-extensions enable "$UUID" 2>/dev/null || true
 
 cat <<MSG
@@ -76,6 +87,10 @@ Next steps:
     Then in Claude Code: /do-ticket PROJ-123   or   /do-ticket PROJ-123 profile small-change
     To let Claude make flows: cp -r $REPO/skills/create-flow <your repo>/.claude/skills/
     Then: /create-flow a flow for bootloader fixes
- 5. To stop the permission prompt for each tool call, add this rule to the
+ 5. The gate hook: while Claude waits for your answer or approval, Claude Code refuses
+    its edits and commands. A reply in the chat is also an answer. See README.md.
+    T3 Code with its own Claude home does not read ~/.claude: add the hook to the project:
+    python3 $MCP install-hook <your repo>/.claude/settings.json
+ 6. To stop the permission prompt for each tool call, add this rule to the
     "permissions.allow" list in .claude/settings.json:  "mcp__ticket-progress"
 MSG

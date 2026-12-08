@@ -7,6 +7,8 @@ set -uo pipefail
 UUID="ticket-progress@alonlot.github.io"
 gnome-extensions disable "$UUID" 2>/dev/null || true
 command -v claude >/dev/null 2>&1 && claude mcp remove --scope user ticket-progress 2>/dev/null
+[[ -f "$HOME/.local/share/ticket-progress/ticket_progress_mcp.py" ]] &&
+  python3 "$HOME/.local/share/ticket-progress/ticket_progress_mcp.py" remove-hook
 APP_ID="io.github.alonlot.TicketProgress"
 rm -rf "$HOME/.local/share/gnome-shell/extensions/$UUID" "$HOME/.local/share/ticket-progress"
 rm -f "$HOME/.local/bin/ticket-progress" "$HOME/.local/share/applications/$APP_ID.desktop" \

@@ -335,7 +335,7 @@ class TicketIndicator extends PanelMenu.Button {
         const blocked = attention.kind === 'blocked';
         const asks = attention.kind === 'question' || attention.kind === 'gate';
         const q = asks && Array.isArray(ticket.questions)
-            ? ticket.questions.find(x => x?.id === attention.question && !x.answer) : null;
+            ? ticket.questions.findLast(x => x && !x.answer && typeof x.text === 'string') : null;
         let text = str(attention.message);
         const choices = Array.isArray(q?.choices) ? q.choices.filter(c => typeof c?.label === 'string') : [];
         if (choices.length)

@@ -39,6 +39,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 import time
@@ -801,6 +802,11 @@ def tool_ticket_start(args: dict) -> str:
     reset = bool(args.get("reset", False))
     wanted = args.get("profile")
     ticket_path(ticket_id)  # check the ID before anything is deleted
+    if reset:
+        before = read_ticket(ticket_id)
+        gate_q = open_gate(before) if before else None
+        if gate_q:
+            raise ToolError("You cannot reset the ticket while a human gate waits. " + gate_wait_text(before, gate_q))
     old = None if reset else read_ticket(ticket_id)
     if old is not None:
         old_profile = (old.get("profile") or {}).get("id", "")
@@ -1098,6 +1104,11 @@ def tool_ticket_step(args: dict) -> str:
     status = clean_choice(args.get("status"), "status", STEP_STATUSES)
     note = clean_text(args.get("note"), "note", limit=500)
     extra = ""
+    # First save the answers of the human, also when this call is refused below.
+    new_msgs = []
+    if inbox_files(ticket_id):
+        with locked_ticket(ticket_id) as t:
+            new_msgs = consume_inbox(t, ticket_id)
     with locked_ticket(ticket_id) as t:
         stage = args.get("stage")
         if args.get("step") is None and isinstance(stage, str):
@@ -1108,6 +1119,12 @@ def tool_ticket_step(args: dict) -> str:
         else:
             n = clean_int(args.get("step"), "step", 1, len(t["steps"]))
         step = t["steps"][n - 1]
+        gate_q = open_gate(t)
+        if gate_q and not (status == "waiting" and gate_q.get("stage") == n):
+            raise ToolError(gate_wait_text(t, gate_q) + messages_text(new_msgs))
+        check_gates_before(t, n)
+        if status == "done" and step["gate"]:
+            check_gate_approved(t, n)
         if status == "waiting" and not step["gate"]:
             raise ToolError(
                 f"Step {n} ({step['name']}) is not a human gate in this flow profile. "
@@ -1134,7 +1151,6 @@ def tool_ticket_step(args: dict) -> str:
                 extra = f" Steps {', '.join(reopened)} are pending again and must run again."
             if t["attention"]:
                 t["attention"] = None
-            close_gate_questions(t)
         elif status == "waiting":
             t["current_step"] = n
             qid = add_question(t, note or f"Step {n} ({step['name']}) needs human approval.",
@@ -1148,11 +1164,10 @@ def tool_ticket_step(args: dict) -> str:
                 step["started"] = step["finished"]
             if t["attention"] and t["attention"]["kind"] == "gate" and t["current_step"] == n:
                 t["attention"] = None
-                close_gate_questions(t)
         level = "error" if status == "failed" else "info"
         add_log(t, f"Step {n} {step['name']}: {status}" + (f" ({note})" if note else ""), level)
         line = step_line(t)
-    return f"Step {n} is {status}.{extra} {line}"
+    return f"Step {n} is {status}.{extra} {line}" + messages_text(new_msgs)
 
 
 def tool_ticket_criteria(args: dict) -> str:
@@ -1331,9 +1346,15 @@ def consume_inbox(t: dict, ticket_id: str) -> list[dict]:
         if q:
             labels = [c["label"] for c in q["choices"]]
             chosen = [c for c in (item.get("choices") or []) if c in labels][: len(labels) if q["multi"] else 1]
+            if item.get("via") == "chat" and not chosen:
+                typed = text.strip().strip(".!").lower()
+                chosen = [c for c in labels if c.lower() == typed][:1]
+                if chosen:
+                    text = ""
             if not chosen and not text:
                 continue
-            q["answer"] = {"choices": chosen, "text": text, "at": now()}
+            q["answer"] = {"choices": chosen, "text": text, "at": now(),
+                           "via": "chat" if item.get("via") == "chat" else "app"}
             att = t.get("attention") or {}
             if att.get("question") == q["id"]:
                 t["attention"] = None
@@ -1413,11 +1434,43 @@ def _clean_choices(value: Any) -> list[dict]:
     return out
 
 
-def close_gate_questions(t: dict) -> None:
-    """The agent went on (for example the human approved in the chat): close the gate question."""
-    for q in t.get("questions", []):
-        if q.get("gate") and q.get("answer") is None:
-            q["answer"] = {"choices": [], "text": "", "at": now(), "skipped": True}
+def open_question(t: dict) -> dict | None:
+    """The question that waits for the human (max one is open), or None."""
+    return next((q for q in reversed(t.get("questions", [])) if q.get("answer") is None), None)
+
+
+def open_gate(t: dict) -> dict | None:
+    q = open_question(t)
+    return q if q and q.get("gate") else None
+
+
+def gate_wait_text(t: dict, q: dict) -> str:
+    return (f"Ticket {t['id']} waits for the human: question {q['id']} ({q['text'][:160]!r}). "
+            "The human answers in the Ticket Progress app, in the panel, or in this chat. "
+            f"Call ticket_wait_answer with question_id {q['id']!r} to wait, or end your turn and wait.")
+
+
+def check_gates_before(t: dict, n: int) -> None:
+    """A step after a human gate can start only when the gate is done (approved)."""
+    for s in t["steps"][: n - 1]:
+        if s["gate"] and s["status"] != "done":
+            raise ToolError(
+                f"Step {s['n']} ({s['name']}) is a human gate and is not approved. Ask for the approval "
+                f"first: ticket_step with step {s['n']} and status 'waiting', then wait for the answer.")
+
+
+def check_gate_approved(t: dict, n: int) -> None:
+    """A gate step is done only after a human answer to its gate question."""
+    q = next((x for x in reversed(t.get("questions", [])) if x.get("gate") and x.get("stage") == n), None)
+    a = (q or {}).get("answer")
+    if not q or not a or a.get("skipped"):
+        raise ToolError(
+            f"Step {n} is a human gate. Ask for the approval first: ticket_step with status 'waiting', "
+            "then wait for the answer.")
+    if "Request changes" in a.get("choices", []):
+        raise ToolError(
+            f"The human asked for changes on step {n}: {a.get('text') or '(no text)'}. Do the changes, then "
+            "ask for the approval again with status 'waiting'.")
 
 
 def add_question(t: dict, text: str, choices: list[dict], recommended: str = "", multi: bool = False,
@@ -1447,6 +1500,9 @@ def tool_ticket_ask(args: dict) -> str:
     multi = args.get("multi") is True
     wait = clean_int(args.get("wait_seconds", DEFAULT_WAIT), "wait_seconds", 0, 600)
     with locked_ticket(ticket_id) as t:
+        gate_q = open_gate(t)
+        if gate_q:
+            raise ToolError("You cannot ask a new question while a human gate waits. " + gate_wait_text(t, gate_q))
         qid = add_question(t, text, choices, recommended, multi)
         add_log(t, f"Question {qid}: {text[:100]}")
     return wait_for_answer(ticket_id, qid, wait)
@@ -1971,6 +2027,7 @@ def demo(ticket_id: str = "DEMO-42") -> None:
          "where": "tests/test_uart_dma.c:31"},
     ])
     run("ticket_step", step=3, status="waiting", note="Plan is ready. Approve it in the chat.")
+    send_chat_answer(ticket_id, open_question(read_ticket(ticket_id))["id"], "Approve")  # the human
     run("ticket_step", step=3, status="done", note="Approved")
     for n in (4, 5):
         run("ticket_step", step=n, status="active")
@@ -1991,7 +2048,173 @@ def demo(ticket_id: str = "DEMO-42") -> None:
     print(f"\nState file: {ticket_path(ticket_id)}")
 
 
+# ----------------------------------------------------------------------------
+# Claude Code hook: while a question or a human gate waits, Claude cannot change things
+# ----------------------------------------------------------------------------
+# settings.json: "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command",
+#   "command": "python3 .../ticket_progress_mcp.py hook"}]}], "UserPromptSubmit": [same]}
+# The hook knows the ticket of a session from the ticket tool calls of that session.
+
+# Tools that only read or talk. All other tools are refused while the human must answer.
+HOOK_SAFE_TOOLS = frozenset({
+    "Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch", "TodoWrite", "TodoRead",
+    "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "AskUserQuestion", "Skill", "ToolSearch",
+    "EnterPlanMode", "ExitPlanMode", "ListMcpResourcesTool", "ReadMcpResourceTool",
+})
+TICKET_TOOL_RE = re.compile(r"^mcp__(?:plugin_[\w-]+_)?ticket[-_]progress__\w+$")
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+SESSION_DAYS = 30
+
+
+def sessions_dir() -> Path:
+    return state_dir() / ".sessions"
+
+
+def session_ticket(session_id: str) -> str | None:
+    if not SESSION_ID_RE.match(session_id or ""):
+        return None
+    try:
+        tid = (sessions_dir() / session_id).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return tid if TICKET_ID_RE.match(tid) else None
+
+
+def remember_session(session_id: str, ticket_id: str) -> None:
+    if not SESSION_ID_RE.match(session_id or "") or not TICKET_ID_RE.match(ticket_id or ""):
+        return
+    folder = sessions_dir()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = folder / session_id
+    if session_ticket(session_id) == ticket_id:
+        return
+    tmp = folder / f".{session_id}.tmp"
+    tmp.write_text(ticket_id, encoding="utf-8")
+    os.replace(tmp, path)
+    old = time.time() - SESSION_DAYS * 86400
+    for f in folder.iterdir():
+        with contextlib.suppress(OSError):
+            if f.stat().st_mtime < old:
+                f.unlink()
+
+
+def send_chat_answer(ticket_id: str, qid: str, text: str) -> None:
+    """Same file as the app writes (app/src/inbox.js)."""
+    folder = inbox_dir(ticket_id)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = f"{int(time.time() * 1000)}-{os.urandom(4).hex()}.json"
+    tmp = folder / f".{name}.tmp"
+    tmp.write_text(json.dumps({"kind": "answer", "question": qid, "choices": [], "text": text[:4000],
+                               "via": "chat", "at": now()}), encoding="utf-8")
+    os.replace(tmp, folder / name)
+
+
+def hook_decision(data: dict) -> str:
+    """Returns the hook output (JSON or text), or "" for no change."""
+    event = data.get("hook_event_name")
+    session_id = data.get("session_id") or ""
+    if event == "PreToolUse":
+        tool = str(data.get("tool_name") or "")
+        if TICKET_TOOL_RE.match(tool):
+            tid = (data.get("tool_input") or {}).get("ticket_id")
+            if isinstance(tid, str):
+                remember_session(session_id, tid)
+            return ""
+        if tool in HOOK_SAFE_TOOLS:
+            return ""
+        tid = session_ticket(session_id)
+        t = read_ticket(tid) if tid else None
+        q = open_question(t) if t else None
+        if not q:
+            return ""
+        if inbox_files(tid):
+            reason = (f"The human answered in the Ticket Progress app or the chat. Before you use {tool}, call "
+                      f"ticket_wait_answer with ticket_id {tid!r} and question_id {q['id']!r} to read the answer.")
+        else:
+            reason = f"You cannot use {tool} now. " + gate_wait_text(t, q)
+        return json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+    if event == "UserPromptSubmit":
+        tid = session_ticket(session_id)
+        t = read_ticket(tid) if tid else None
+        q = open_question(t) if t else None
+        prompt = data.get("prompt")
+        if not q or not isinstance(prompt, str) or not prompt.strip() or prompt.lstrip().startswith("/"):
+            return ""
+        send_chat_answer(tid, q["id"], prompt.strip())
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            f"Ticket Progress: this message of the human is saved as the answer to question {q['id']} of "
+            f"ticket {tid}. Call ticket_wait_answer with question_id {q['id']!r} to read it into the ticket.")}})
+    return ""
+
+
+HOOK_EVENTS = ("PreToolUse", "UserPromptSubmit")
+HOOK_MARK = "ticket_progress_mcp.py hook"
+
+
+def claude_settings_path() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+
+
+def set_hooks(settings_path: Path, install: bool) -> str:
+    """Add (or remove) the hook entries in a Claude Code settings.json. Other entries stay."""
+    data: dict = {}
+    if settings_path.exists():
+        raw = settings_path.read_text(encoding="utf-8")
+        try:
+            data = json.loads(raw) if raw.strip() else {}
+        except ValueError as e:
+            raise SystemExit(f"{settings_path} is not valid JSON ({e}). Nothing is changed.") from None
+        if not isinstance(data, dict):
+            raise SystemExit(f"{settings_path} is not a JSON object. Nothing is changed.")
+    hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+    for event in HOOK_EVENTS:
+        groups = hooks.get(event) if isinstance(hooks.get(event), list) else []
+        groups = [g for g in groups if not (isinstance(g, dict) and any(
+            HOOK_MARK in str(h.get("command", "")) for h in g.get("hooks", []) if isinstance(h, dict)))]
+        if install:
+            entry = {"type": "command", "timeout": 10,
+                     "command": f"python3 {shlex.quote(str(Path(__file__).resolve()))} hook"}
+            groups.append({"matcher": "*", "hooks": [entry]} if event == "PreToolUse" else {"hooks": [entry]})
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+    if hooks:
+        data["hooks"] = hooks
+    else:
+        data.pop("hooks", None)
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    if settings_path.exists():
+        backup = settings_path.with_name(settings_path.name + ".before-ticket-progress")
+        if not backup.exists():
+            backup.write_bytes(settings_path.read_bytes())
+    tmp = settings_path.with_name(f".{settings_path.name}.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, settings_path)
+    return f"{'Added' if install else 'Removed'} the ticket-progress hook {'in' if install else 'from'} {settings_path}"
+
+
+def hook_cli() -> int:
+    # A failure lets the tool call go on: a bug in this hook must not stop all Claude sessions.
+    try:
+        out = hook_decision(json.load(sys.stdin))
+    except Exception as e:  # noqa: BLE001
+        print(f"ticket-progress hook: {e}", file=sys.stderr)
+        return 0
+    if out:
+        print(out)
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) > 1 and argv[1] == "hook":
+        return hook_cli()
+    if len(argv) > 1 and argv[1] in ("install-hook", "remove-hook"):
+        # install-hook [settings.json]: default ~/.claude/settings.json
+        path = Path(argv[2]).expanduser() if len(argv) > 2 else claude_settings_path()
+        print(set_hooks(path, argv[1] == "install-hook"))
+        return 0
     if len(argv) > 1 and argv[1] == "demo":
         demo(*(argv[2:3]))
         return 0

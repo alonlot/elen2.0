@@ -56,6 +56,24 @@ class Base(unittest.TestCase):
     def state(self):
         return json.loads((self.dir / "T-1.json").read_text())
 
+    def send(self, item, delay=0.0):
+        """What the app does: a new file in the inbox folder."""
+        def write():
+            time.sleep(delay)
+            box = self.dir / ".T-1.inbox"
+            box.mkdir(exist_ok=True)
+            (box / f"{time.time_ns()}-x.json").write_text(json.dumps(item))
+        if delay:
+            threading.Thread(target=write, daemon=True).start()
+        else:
+            write()
+
+    def approve(self, n, choice="Approve", text=""):
+        """Ask for the gate of step n and answer it as the human in the app."""
+        self.ok("ticket_step", step=n, status="waiting", note="ok?")
+        self.send({"kind": "answer", "question": self.state()["questions"][-1]["id"],
+                   "choices": [choice], "text": text})
+
 
 class ProtocolTest(Base):
     def test_stdio_session(self):
@@ -113,6 +131,8 @@ class ToolTest(Base):
         self.ok("ticket_start", title="t")
         for n in range(1, 9):
             self.ok("ticket_step", step=n, status="active")
+            if self.state()["steps"][n - 1]["gate"]:
+                self.approve(n)
             self.ok("ticket_step", step=n, status="done")
         text = self.ok("ticket_step", step=5, status="active", note="CI fix")
         self.assertIn("6, 7, 8", text)
@@ -130,6 +150,8 @@ class ToolTest(Base):
         s = self.state()
         self.assertEqual(s["status"], "waiting")
         self.assertEqual(s["attention"]["kind"], "gate")
+        self.assertIn("waits for the human", self.call("ticket_step", step=3, status="done")[0])
+        self.send({"kind": "answer", "question": s["questions"][-1]["id"], "choices": ["Approve"]})
         self.ok("ticket_step", step=3, status="done")
         s = self.state()
         self.assertEqual(s["status"], "active")
@@ -194,7 +216,7 @@ class ToolTest(Base):
         self.ok("ticket_start")
         self.ok("ticket_needs_human", reason="Hook blocked an edit", details="tests/x.c")
         self.assertEqual(self.state()["status"], "blocked")
-        self.ok("ticket_step", step=4, status="active")
+        self.ok("ticket_step", step=2, status="active")
         self.assertEqual(self.state()["status"], "active")
 
     def test_criteria_and_finish(self):
@@ -210,7 +232,7 @@ class ToolTest(Base):
         s = self.state()
         self.assertEqual(s["status"], "done")
         # Work after the hand over opens the ticket again.
-        self.ok("ticket_step", step=8, status="active")
+        self.ok("ticket_step", step=2, status="active")
         self.assertEqual(self.state()["status"], "active")
 
     def test_log_is_capped(self):
@@ -392,7 +414,7 @@ class FlowTest(Base):
         # Only 3 steps, and only step 3 is a gate.
         self.assertTrue(self.call("ticket_step", step=4, status="active")[1])
         self.assertTrue(self.call("ticket_step", step=1, status="waiting")[1])
-        self.ok("ticket_step", step=3, status="waiting", note="ok?")
+        self.approve(3)
         self.assertEqual(self.state()["status"], "waiting")
         # A stage ID works in place of the number.
         self.ok("ticket_step", stage="approve", status="done")
@@ -545,18 +567,6 @@ class QuestionTest(Base):
         super().setUp()
         self.ok("ticket_start")
 
-    def send(self, item, delay=0.0):
-        """What the app does: a new file in the inbox folder."""
-        def write():
-            time.sleep(delay)
-            box = self.dir / ".T-1.inbox"
-            box.mkdir(exist_ok=True)
-            (box / f"{time.time_ns()}-x.json").write_text(json.dumps(item))
-        if delay:
-            threading.Thread(target=write, daemon=True).start()
-        else:
-            write()
-
     def test_ask_and_answer(self):
         self.send({"kind": "answer", "question": "q1", "choices": ["Option B"], "text": "but keep it small"}, 1.0)
         text = self.ok("ticket_ask", question="Which option?", recommended="Option A", wait_seconds=10,
@@ -619,10 +629,46 @@ class QuestionTest(Base):
         self.send({"kind": "answer", "question": q["id"], "choices": ["Approve"]})
         self.assertIn("Choice: Approve", self.ok("ticket_wait_answer", question_id=q["id"], wait_seconds=0))
         self.assertEqual(self.state()["status"], "active")
-        # Approved in the chat instead: the next step closes the open gate question.
-        self.ok("ticket_step", step=gate, status="waiting")
         self.ok("ticket_step", step=gate, status="done")
         self.assertTrue(all(x["answer"] for x in self.state()["questions"]))
+
+    def test_claude_cannot_pass_a_gate_alone(self):
+        gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        # No skip: a later step needs the gate done.
+        text, err = self.call("ticket_step", step=gate + 1, status="active")
+        self.assertTrue(err)
+        self.assertIn("not approved", text)
+        self.ok("ticket_step", step=gate, status="waiting", note="Approve the plan?")
+        # While the gate waits: no other step, no done, no new question, no reset.
+        for tool, args in (("ticket_step", dict(step=1, status="active")),
+                           ("ticket_step", dict(step=gate, status="done")),
+                           ("ticket_step", dict(step=gate + 1, status="active")),
+                           ("ticket_ask", dict(question="Other?", wait_seconds=0)),
+                           ("ticket_start", dict(reset=True))):
+            text, err = self.call(tool, **args)
+            self.assertTrue(err, (tool, args, text))
+            self.assertIn("waits for the human", text)
+        # Asking again for the same gate is permitted.
+        self.ok("ticket_step", step=gate, status="waiting", note="Approve the new plan?")
+        q = self.state()["questions"][-1]
+        # "Request changes": the step cannot be done. Claude does the changes and asks again.
+        self.send({"kind": "answer", "question": q["id"], "choices": ["Request changes"], "text": "split the module"})
+        text, err = self.call("ticket_step", step=gate, status="done")
+        self.assertTrue(err)
+        self.assertIn("split the module", text)
+        self.ok("ticket_step", step=gate, status="active")
+        self.approve(gate)
+        self.ok("ticket_step", step=gate, status="done")
+        self.ok("ticket_step", step=gate + 1, status="active")
+
+    def test_a_refused_step_keeps_the_answer(self):
+        gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        self.ok("ticket_step", step=gate, status="waiting")
+        self.send({"kind": "message", "text": "look at the DMA too"})
+        text, err = self.call("ticket_step", step=1, status="active")
+        self.assertTrue(err)
+        self.assertIn("look at the DMA too", text)
+        self.assertEqual([m["text"] for m in self.state()["messages"]], ["look at the DMA too"])
 
     def test_new_question_closes_the_old_one(self):
         self.ok("ticket_ask", question="First?", wait_seconds=0)
@@ -630,3 +676,98 @@ class QuestionTest(Base):
         qs = self.state()["questions"]
         self.assertTrue(qs[0]["answer"]["skipped"])
         self.assertIsNone(qs[1]["answer"])
+
+
+class HookTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.ok("ticket_start")
+
+    def hook(self, tool=None, prompt=None, session="sess-1", **tool_input):
+        if prompt is not None:
+            data = {"hook_event_name": "UserPromptSubmit", "session_id": session, "prompt": prompt}
+        else:
+            data = {"hook_event_name": "PreToolUse", "session_id": session, "tool_name": tool,
+                    "tool_input": tool_input}
+        out = tp.hook_decision(data)
+        if not out:
+            return out
+        spec = json.loads(out)["hookSpecificOutput"]
+        return spec if prompt is None else spec["additionalContext"]
+
+    def denied(self, tool, **kw):
+        out = self.hook(tool, **kw)
+        return bool(out) and out["permissionDecision"] == "deny"
+
+    def test_blocks_changes_only_while_the_human_must_answer(self):
+        # The session is linked to the ticket by its ticket tool calls.
+        self.assertFalse(self.denied("mcp__ticket-progress__ticket_step", ticket_id="T-1"))
+        self.assertEqual(tp.session_ticket("sess-1"), "T-1")
+        self.assertFalse(self.denied("Edit", file_path="/x"))
+        self.ok("ticket_ask", question="Which UART?", wait_seconds=0)
+        for tool in ("Edit", "Write", "Bash", "MultiEdit", "NotebookEdit", "Agent", "Task", "mcp__jira__create_issue"):
+            self.assertTrue(self.denied(tool), tool)
+        out = self.hook("Bash", command="make")
+        self.assertIn("q1", out["permissionDecisionReason"])
+        self.assertIn("ticket_wait_answer", out["permissionDecisionReason"])
+        for tool in ("Read", "Grep", "Glob", "WebSearch", "TodoWrite", "AskUserQuestion",
+                     "mcp__ticket-progress__ticket_wait_answer",
+                     "mcp__plugin_tp_ticket-progress__ticket_messages"):
+            self.assertFalse(self.denied(tool), tool)
+        # Another session (no ticket) is not affected.
+        self.assertFalse(self.denied("Edit", session="other"))
+        # The human answered in the app: still refused until Claude reads the answer.
+        self.send({"kind": "answer", "question": "q1", "text": "UART2"})
+        self.assertIn("answered", self.hook("Edit")["permissionDecisionReason"])
+        self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0)
+        self.assertFalse(self.denied("Edit"))
+
+    def test_a_chat_reply_is_the_answer(self):
+        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        for n in range(1, gate):
+            self.ok("ticket_step", step=n, status="active")
+            self.ok("ticket_step", step=n, status="done")
+        self.ok("ticket_step", step=gate, status="waiting", note="Approve the plan?")
+        self.assertTrue(self.denied("Edit"))
+        self.assertEqual(self.hook(prompt="/compact"), "")  # a command is not an answer
+        out = self.hook(prompt="approve.")
+        self.assertIn("saved as the answer", out)
+        self.assertIn("Choice: Approve", self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0))
+        self.assertEqual(self.state()["questions"][-1]["answer"]["via"], "chat")
+        self.ok("ticket_step", step=gate, status="done")
+        self.assertFalse(self.denied("Edit"))
+        self.assertEqual(self.hook(prompt="thanks"), "")  # no open question: nothing to do
+
+    def test_bad_input_lets_the_call_go_on(self):
+        for data in ({}, {"hook_event_name": "PreToolUse", "session_id": "../x", "tool_name": "Edit"},
+                     {"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "mcp__ticket-progress__x",
+                      "tool_input": {"ticket_id": "../../etc"}}):
+            self.assertEqual(tp.hook_decision(data), "")
+        self.assertFalse((self.dir / ".sessions" / "s").exists())
+        proc = subprocess.run([sys.executable, tp.__file__, "hook"], input="{not json",
+                              capture_output=True, text=True, env=os.environ)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+
+    def test_install_and_remove_in_settings(self):
+        path = self.dir / "claude" / "settings.json"
+        path.parent.mkdir(parents=True)
+        mine = {"matcher": "Bash", "hooks": [{"type": "command", "command": "my-check"}]}
+        path.write_text(json.dumps({"model": "x", "hooks": {"PreToolUse": [mine]}}))
+        tp.set_hooks(path, True)
+        tp.set_hooks(path, True)  # two times: one entry only
+        data = json.loads(path.read_text())
+        self.assertEqual(data["model"], "x")
+        pre = data["hooks"]["PreToolUse"]
+        self.assertEqual(pre[0], mine)
+        self.assertEqual(len(pre), 2)
+        self.assertTrue(pre[1]["hooks"][0]["command"].endswith("ticket_progress_mcp.py hook"))
+        self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+        self.assertTrue((path.parent / "settings.json.before-ticket-progress").exists())
+        tp.set_hooks(path, False)
+        self.assertEqual(json.loads(path.read_text()), {"model": "x", "hooks": {"PreToolUse": [mine]}})
+        path.write_text("{bad")
+        with self.assertRaises(SystemExit):
+            tp.set_hooks(path, True)
+        self.assertEqual(path.read_text(), "{bad")
