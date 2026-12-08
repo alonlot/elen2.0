@@ -46,6 +46,44 @@ Open the flow editor with `ticket-progress --flows`, the "Flows" button in the a
 | --- | --- | --- |
 | ![Drag](docs/screenshots/flows-drag.png) | ![Stage](docs/screenshots/flows-stage.png) | ![Skills](docs/screenshots/flows-skills.png) |
 
+### The default flows
+
+| Profile | For | Stages |
+| --- | --- | --- |
+| `firmware` (default) | A feature or a change | requirements, Jira ticket, scope and risk, plan (gate), lock the test, implement, cheap checks, review loop, final checks, draft MR and CI, hardware test, hand over (gate) |
+| `bug-fix` | A bug report | reproduce, scope and risk, plan (gate), lock the test, implement, cheap checks, review loop, draft MR and CI, hardware test, hand over (gate) |
+| `high-risk` | Bootloader, linker, startup, ISR, RTOS, OTA, crypto | requirements, Jira ticket, scope and risk, grill the plan (gate), lock the test, test review (gate), implement, cheap checks, mutation check, review loop, final checks, draft MR and CI, hardware test, hand over (gate) |
+| `small-change` | A small change | requirements, plan (gate), implement, cheap checks, review loop, draft MR and CI, hand over (gate) |
+
+The stages that are new in these flows:
+
+- **Reproduce** (`bug-fix`): make the bug happen on demand, with evidence, before any fix.
+- **Scope and risk** (skill `risk-tier`): the risk tier comes from path rules in
+  `<repo>/.claude/risk-tiers`, with a script, not from the judgment of Claude. Start from
+  `skills/risk-tier/risk-tiers.example`, and protect the file with CODEOWNERS. A high tier in
+  another flow stops the ticket and tells you to use `high-risk`. Implement runs the script
+  again on the real diff: a higher tier than planned stops the ticket.
+- **Lock the test** (skill `lock-test`): failing tests for each acceptance criterion, before
+  any product code. Claude shows that they fail for the correct reason, commits them alone
+  and calls `ticket_lock_tests`. After the lock, the server refuses to pass a stage if a
+  locked test file changed (it compares git hashes, so a change with Bash is also found),
+  and the hook refuses Edit and Write on them. To change a locked test, Claude must go back
+  to the lock stage, and you see it.
+- **Test review** (`high-risk`, gate): you approve the locked tests.
+- **Grill the plan** (`high-risk`, gate, skill `grill-the-plan`): Claude writes the exact
+  design to `docs/design/<TICKET-ID>.yaml` (files, each function with its signature, types,
+  shared state, call flow of each scenario, task or ISR context, memory, tests). Then you
+  question Claude with the question card until you understand the design. A question that
+  finds a gap changes the design. On request, Claude checks your understanding with 3
+  questions. The format: `skills/grill-the-plan/design-format.md`.
+- **Mutation check** (`high-risk`): the mutation score of the changed code (for example
+  Mull, diff-scoped). The command and the threshold come from your CLAUDE.md.
+
+You already have a flows folder? New default stages and flows do not replace your files.
+`install.sh` runs `ticket_progress_mcp.py add-defaults`: it adds the stages and profiles that
+you do not have, and lists the ones that are not the same as the new default. Your
+versions stay. Compare and change them in the app.
+
 ### The flow files
 
 The flows are files, one for each stage and each profile, in
@@ -258,6 +296,7 @@ Remove: `./uninstall.sh`.
 | `ticket_wait_answer` | Wait again for the answer to a question or to a human gate. |
 | `ticket_messages` | All the questions, answers and messages of a ticket. |
 | `ticket_log` | One line in the activity list. |
+| `ticket_lock_tests` | Lock the test files of the lock-test stage. Later stages cannot pass if one of them changed. |
 | `ticket_finish` | The ticket is handed over. Summary of what was done and what was not done. |
 | `ticket_get` | Read the saved state (or a list of all tickets). Use it to continue after a restart. |
 

@@ -72,7 +72,7 @@ allow the other tools by name and leave out `stage_save` and `profile_save`:
           "mcp__ticket-progress__ticket_review_round", "mcp__ticket-progress__ticket_ci",
           "mcp__ticket-progress__ticket_needs_human", "mcp__ticket-progress__ticket_log",
           "mcp__ticket-progress__ticket_ask", "mcp__ticket-progress__ticket_wait_answer",
-          "mcp__ticket-progress__ticket_messages",
+          "mcp__ticket-progress__ticket_messages", "mcp__ticket-progress__ticket_lock_tests",
           "mcp__ticket-progress__ticket_finish", "mcp__ticket-progress__ticket_get"]
 ```
 

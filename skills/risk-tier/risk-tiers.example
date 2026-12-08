@@ -1,0 +1,33 @@
+# Risk tiers by path. Copy to <repo>/.claude/risk-tiers and change the paths to your repo.
+# Protect that file with CODEOWNERS: the agent must not change its own risk tier.
+# One rule on each line: <high|medium|low> <glob>. The highest tier of all files wins.
+# "**" matches folders too, "*" matches in one folder only. No rule: low.
+
+# Startup, memory and interrupts
+high   **/*.ld
+high   **/startup_*.s
+high   **/startup_*.c
+high   **/*vector*
+high   **/*_isr.c
+high   **/*_it.c
+# Bootloader, update and security
+high   bootloader/**
+high   **/ota/**
+high   **/crypto/**
+high   **/secure/**
+# RTOS and system configuration
+high   **/FreeRTOSConfig.h
+high   **/Kconfig*
+high   **/*.dts
+high   **/*.dtsi
+# The rules and the checks themselves
+high   .claude/**
+high   .gitlab-ci.yml
+high   CODEOWNERS
+
+# Drivers and shared interfaces
+medium **/drivers/**
+medium **/hal/**
+medium **/include/**
+
+# Documents and tests alone are low (the default).

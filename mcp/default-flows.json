@@ -82,7 +82,7 @@
    "skill": "hardware-test",
    "skill_path": "",
    "gate": false,
-   "instructions": "Test the commit that passed CI. Write the pass criteria before the test. Save the logs and measurements. If a test fails: fix the code, then go back to the Cheap checks stage."
+   "instructions": "Test the commit that passed CI. Write the pass criteria before the test. Save the logs and measurements. If a test fails: fix the code, then go back to the Cheap checks stage. If the change cannot change the behavior on the hardware (for example only host tools or documents), ask the human with ticket_ask if the bench test can be skipped. Only if they agree: set this stage to done with the reason in the note."
   },
   "hand-over": {
    "name": "Hand over",
@@ -91,21 +91,139 @@
    "skill": "",
    "skill_path": "",
    "gate": true,
-   "instructions": "Write the MR description from the template. Attach the hardware logs. Mark the MR as ready. Do not merge: a human reviews and merges. Report what was done, what was not done, open findings and flaky tests. Then call ticket_finish with a short summary."
+   "instructions": "Write the MR description from the template: for each acceptance criterion its evidence (the test, the output, the bench log), the flash, RAM and stack change, open findings and flaky tests. Attach the hardware logs. Mark the MR as ready. Then ask the human to approve the hand-over with status waiting (the MR link in the note). After the approval, set this stage to done and call ticket_finish with a short summary. Do not merge: a human reviews and merges."
+  },
+  "reproduce": {
+   "name": "Reproduce",
+   "icon": "bug",
+   "description": "The bug happens on demand, with evidence.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Read the bug in Jira and call ticket_start with the Jira link. Collect the evidence: logs, crash dump, steps, firmware version, board revision. Make the bug happen: first as a failing host unit test, else as a script or a bench procedure with exact steps. Show the output that shows the bug. Do not fix the bug in this stage. Do not change product code. Done when: the reproduction runs and its output shows the bug. If you cannot reproduce it after 3 tries, show what you tried and ask the human with ticket_ask: more information, fix without a reproduction, or stop."
+  },
+  "scope-and-risk": {
+   "name": "Scope and risk",
+   "icon": "target",
+   "description": "The files in scope and the risk tier are known.",
+   "skill": "risk-tier",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "List the files that the change will touch, new files too. Run the risk-tier skill on this list and save the tier with ticket_log. If the tier is high and this ticket does not use the high-risk profile: call ticket_needs_human and tell the human to start again with /do-ticket <TICKET-ID> profile high-risk. No rules file: ask the human for the tier with ticket_ask. Never change the rules file."
+  },
+  "grill-the-plan": {
+   "name": "Grill the plan",
+   "icon": "eye",
+   "description": "The human understands and approves the exact design.",
+   "skill": "grill-the-plan",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Use the grill-the-plan skill. Write the exact design to docs/design/<TICKET-ID>.yaml: the files, every function with its signature, the types, the shared state, the call flow of each scenario, the context (task or ISR), the memory and the tests. Walk the human through it, then let the human question you with ticket_ask until they select that they have no more questions. Change the design when a question finds a gap. No product code in this stage. open_questions must be empty. Then ask for the approval with status waiting."
+  },
+  "lock-test": {
+   "name": "Lock the test",
+   "icon": "test",
+   "description": "Failing tests for each criterion are committed and locked.",
+   "skill": "lock-test",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Use the lock-test skill. Write at least one test for each acceptance criterion (a bug: the reproduction is the first test). Expected values come from the ticket, the spec or the datasheet, not from the code. Run them and show that each new test fails for the correct reason (an assertion, not a build error) and that the old tests pass. Commit only the tests, then call ticket_lock_tests with the test files. No product code in this stage."
+  },
+  "test-review": {
+   "name": "Test review",
+   "icon": "person",
+   "description": "A human approved the locked tests.",
+   "skill": "",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Show the human each locked test: the criterion, the input, the expected value and its source, and the failure output. Ask for the approval with status waiting. Request changes: go back to the Lock the test stage, change the tests, lock them again, and come back here."
+  },
+  "implement-to-tests": {
+   "name": "Implement",
+   "icon": "implement",
+   "description": "The code passes the locked tests.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Make the locked tests pass with a correct change to the product code. Do not change the locked tests: the server checks them and the hook refuses edits. You can add more tests in new files. Follow the approved plan or design. If the code must differ from the design, update docs/design/<TICKET-ID>.yaml and tell the human. At the end, run the risk-tier skill on the real diff. If the tier is higher than planned, call ticket_needs_human. Done when: all locked tests and all old tests pass (show the output)."
+  },
+  "mutation-check": {
+   "name": "Mutation check",
+   "icon": "bug",
+   "description": "The tests catch changes in the new code.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Run the mutation command from CLAUDE.md on the changed code only (for Mull: only the lines of the git diff). Report the mutation score of the changed code and each surviving mutant. For a surviving mutant: add a test in a new file that kills it, or explain why the mutant does not change the behavior. Do not change the locked tests. Done when: the score is at or above the threshold in CLAUDE.md. If CLAUDE.md has no mutation command or no threshold, ask the human with ticket_ask (skip with a reason, or stop). Do not install tools."
   }
  },
  "profiles": {
   "firmware": {
    "name": "Firmware ticket",
    "description": "The full do-ticket flow with review loop, CI and hardware test.",
-   "stages": ["requirements", "jira-ticket", "plan", "implement", "cheap-checks", "review-loop",
-              "final-checks", "mr-ci", "hardware-test", "hand-over"]
+   "stages": [
+    "requirements",
+    "jira-ticket",
+    "scope-and-risk",
+    "plan",
+    "lock-test",
+    "implement-to-tests",
+    "cheap-checks",
+    "review-loop",
+    "final-checks",
+    "mr-ci",
+    "hardware-test",
+    "hand-over"
+   ]
   },
   "small-change": {
    "name": "Small change",
    "description": "A change that does not need the bench: docs, host tools, test-only changes.",
-   "stages": ["requirements", "plan", "implement", "cheap-checks", "review-loop", "mr-ci",
-              "hand-over"]
+   "stages": [
+    "requirements",
+    "plan",
+    "implement",
+    "cheap-checks",
+    "review-loop",
+    "mr-ci",
+    "hand-over"
+   ]
+  },
+  "bug-fix": {
+   "name": "Bug fix",
+   "description": "For a bug report: reproduce it first, lock the reproduction as a test, then fix.",
+   "stages": [
+    "reproduce",
+    "scope-and-risk",
+    "plan",
+    "lock-test",
+    "implement-to-tests",
+    "cheap-checks",
+    "review-loop",
+    "mr-ci",
+    "hardware-test",
+    "hand-over"
+   ]
+  },
+  "high-risk": {
+   "name": "High risk",
+   "description": "For bootloader, linker, startup, ISR, RTOS, OTA and crypto changes: exact design, reviewed tests, mutation check, bench test.",
+   "stages": [
+    "requirements",
+    "jira-ticket",
+    "scope-and-risk",
+    "grill-the-plan",
+    "lock-test",
+    "test-review",
+    "implement-to-tests",
+    "cheap-checks",
+    "mutation-check",
+    "review-loop",
+    "final-checks",
+    "mr-ci",
+    "hardware-test",
+    "hand-over"
+   ]
   }
  }
 }

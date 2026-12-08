@@ -59,6 +59,9 @@ else
   echo "    claude mcp add --scope user ticket-progress -- python3 $MCP"
 fi
 
+say "Default flows: adding the stages and flows that you do not have"
+python3 "$MCP" add-defaults
+
 if ((HOOK)); then
   say "Gate hook in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json (remove: ./uninstall.sh)"
   python3 "$MCP" install-hook
@@ -87,6 +90,10 @@ Next steps:
     Then in Claude Code: /do-ticket PROJ-123   or   /do-ticket PROJ-123 profile small-change
     To let Claude make flows: cp -r $REPO/skills/create-flow <your repo>/.claude/skills/
     Then: /create-flow a flow for bootloader fixes
+    The skills of the default flows (lock the test, risk tier, grill the plan):
+    cp -r $REPO/skills/{lock-test,risk-tier,grill-the-plan} <your repo>/.claude/skills/
+    Risk rules: cp $REPO/skills/risk-tier/risk-tiers.example <your repo>/.claude/risk-tiers
+    (change the paths, and protect the file with CODEOWNERS)
  5. The gate hook: while Claude waits for your answer or approval, Claude Code refuses
     its edits and commands. A reply in the chat is also an answer. See README.md.
     T3 Code with its own Claude home does not read ~/.claude: add the hook to the project:

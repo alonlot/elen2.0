@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -1125,6 +1126,14 @@ def tool_ticket_step(args: dict) -> str:
         check_order(t, n, status)
         if status == "done" and step["gate"]:
             check_gate_approved(t, n)
+        lock = t.get("locked_tests")
+        if lock and n > lock["step"]:
+            changed = locked_changes(t)
+            if changed:
+                raise ToolError(lock_changed_text(t, changed))
+        elif lock and status == "active":
+            t["locked_tests"] = None
+            add_log(t, f"Test lock removed: went back to step {n}.", "warn")
         if status == "waiting" and not step["gate"]:
             raise ToolError(
                 f"Step {n} ({step['name']}) is not a human gate in this flow profile. "
@@ -1450,6 +1459,63 @@ def gate_wait_text(t: dict, q: dict) -> str:
             f"Call ticket_wait_answer with question_id {q['id']!r} to wait, or end your turn and wait.")
 
 
+# ---- locked tests: the tests of the lock-test stage cannot change in the later stages ----
+MAX_LOCKED = 50
+
+
+def git_root(folder: str) -> Path:
+    if not folder:
+        raise ToolError("This ticket has no project folder. Start Claude Code in the git repository.")
+    try:
+        r = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ToolError(f"Cannot run git: {e}") from None
+    if r.returncode:
+        raise ToolError(f"{folder} is not in a git repository.")
+    return Path(r.stdout.strip())
+
+
+def file_hashes(root: Path, paths: list[str]) -> dict[str, str | None]:
+    """The git blob hash of each file (None: the file does not exist)."""
+    out: dict[str, str | None] = {}
+    for rel in paths:
+        out[rel] = None
+        if (root / rel).is_file():
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                r = subprocess.run(["git", "-C", str(root), "hash-object", "--", rel],
+                                   capture_output=True, text=True, timeout=10)
+                if r.returncode == 0:
+                    out[rel] = r.stdout.strip()
+    return out
+
+
+def repo_relative(root: Path, value: str) -> str | None:
+    """The path relative to the repository root, or None when it is outside."""
+    p = Path(value)
+    full = (p if p.is_absolute() else root / p).resolve()
+    try:
+        return full.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def locked_changes(t: dict) -> list[str]:
+    lock = t.get("locked_tests")
+    if not lock:
+        return []
+    current = file_hashes(Path(lock["root"]), list(lock["files"]))
+    return [p for p, h in lock["files"].items() if current.get(p) != h]
+
+
+def lock_changed_text(t: dict, changed: list[str]) -> str:
+    lock = t["locked_tests"]
+    return (f"The locked test files changed: {', '.join(changed[:10])}. The tests were locked at step {lock['step']}. "
+            "Make the code pass the tests, do not change the tests. Restore them with git (for example "
+            "git checkout -- <file>). If a test is wrong, call ticket_needs_human: to change a locked test, "
+            f"go back to step {lock['step']} with the agreement of the human.")
+
+
 def check_order(t: dict, n: int, status: str) -> None:
     """The stages go in order: a stage starts only when all stages before it are done, and only the
     started stage can become done or failed."""
@@ -1549,6 +1615,36 @@ def deliver_messages(args: dict) -> str:
         return messages_text(consume_inbox(t, ticket_id))
 
 
+def tool_ticket_lock_tests(args: dict) -> str:
+    ticket_id = args.get("ticket_id")
+    files = args.get("files")
+    if not isinstance(files, list) or not files or len(files) > MAX_LOCKED:
+        raise ToolError(f"files must be a list of 1 to {MAX_LOCKED} test file paths.")
+    with locked_ticket(ticket_id) as t:
+        n = t["current_step"]
+        if not n or t["steps"][n - 1]["status"] != "active":
+            raise ToolError("Lock the tests in the active stage (normally the lock-test stage).")
+        root = git_root(t.get("project_dir") or project_dir())
+        rels = []
+        for f in files:
+            if not isinstance(f, str) or not f.strip():
+                raise ToolError("Each file must be a path.")
+            rel = repo_relative(root, f.strip())
+            if rel is None:
+                raise ToolError(f"{f} is not in the repository {root}.")
+            if rel not in rels:
+                rels.append(rel)
+        hashes = file_hashes(root, rels)
+        missing = [p for p, h in hashes.items() if h is None]
+        if missing:
+            raise ToolError(f"These files do not exist: {', '.join(missing)}")
+        t["locked_tests"] = {"step": n, "root": str(root), "files": hashes, "at": now()}
+        add_log(t, f"Locked {len(rels)} test files at step {n}: {', '.join(rels)[:200]}")
+    return (f"Locked {len(rels)} test files at step {n}. In the later stages the server refuses to pass a stage "
+            "if one of them changed, and the hook refuses edits to them. To change a locked test, go back to "
+            f"step {n} with the agreement of the human.")
+
+
 def tool_ticket_needs_human(args: dict) -> str:
     ticket_id = args.get("ticket_id")
     reason = clean_text(args.get("reason"), "reason", limit=300, required=True)
@@ -1579,6 +1675,9 @@ def tool_ticket_finish(args: dict) -> str:
             raise ToolError(
                 f"Steps {', '.join(map(str, open_steps))} are not done. Do all stages in order before you hand "
                 "over. If you cannot finish a stage, call ticket_needs_human and tell the human.")
+        changed = locked_changes(t)
+        if changed:
+            raise ToolError(lock_changed_text(t, changed))
         t["summary"] = summary
         t["finished"] = now()
         t["attention"] = None
@@ -1781,6 +1880,23 @@ TOOLS: list[dict] = [
             "stage, and act on the messages."),
         "inputSchema": {"type": "object", "properties": {"ticket_id": TICKET_ID}, "required": ["ticket_id"]},
         "fn": tool_ticket_messages,
+    },
+    {
+        "name": "ticket_lock_tests",
+        "description": (
+            "Lock the test files of this ticket (in the lock-test stage, after the failing tests are written "
+            "and committed). The server saves their git hashes. In the later stages it refuses to pass a stage "
+            "if a locked file changed, and the hook refuses edits to them."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ticket_id": TICKET_ID,
+                "files": {"type": "array", "items": {"type": "string"},
+                          "description": "Test file paths, relative to the repository root."},
+            },
+            "required": ["ticket_id", "files"],
+        },
+        "fn": tool_ticket_lock_tests,
     },
     {
         "name": "ticket_needs_human",
@@ -2029,36 +2145,34 @@ def demo(ticket_id: str = "DEMO-42") -> None:
 
     run("ticket_start", title="UART DMA drops bytes at 921600 baud", reset=True, profile="firmware",
         jira_url="https://jira.example.com/browse/DEMO-42", branch="fix/DEMO-42-uart-dma")
-    for n in (1, 2):
+    # The stages in order, up to the hardware test. The demo answers the gates as the human.
+    for step in read_ticket(ticket_id)["steps"]:
+        n, stage = step["n"], step.get("stage")
+        if stage == "hardware-test":
+            run("ticket_step", step=n, status="active", note="Bench B, board rev C")
+            break
         run("ticket_step", step=n, status="active")
+        if stage == "jira-ticket":
+            run("ticket_criteria", criteria=[
+                {"text": "No byte loss at 921600 baud for 10 minutes", "status": "done",
+                 "where": "drivers/uart_dma.c:212"},
+                {"text": "RX overrun is counted and reported", "status": "partial",
+                 "where": "drivers/uart_dma.c:240"},
+                {"text": "Unit test reproduces the old bug", "status": "done",
+                 "where": "tests/test_uart_dma.c:31"},
+            ])
+        elif stage == "review-loop":
+            run("ticket_review_round", round=1, confirmed=4, rejected=7, unsure=1, fixed=4, blocking_open=2)
+            run("ticket_review_round", round=2, confirmed=1, rejected=3, unsure=1, fixed=1, blocking_open=0)
+        elif stage == "mr-ci":
+            run("ticket_ci", status="failed", mr_url="https://gitlab.example.com/fw/-/merge_requests/17",
+                note="unit-tests: test_rx_overrun")
+            run("ticket_ci", status="running", fix_push=True)
+            run("ticket_ci", status="passed", flaky=["hil-smoke"])
+        if step["gate"]:
+            run("ticket_step", step=n, status="waiting", note="Plan is ready. Approve it in the chat.")
+            send_chat_answer(ticket_id, open_question(read_ticket(ticket_id))["id"], "Approve")  # the human
         run("ticket_step", step=n, status="done")
-    run("ticket_criteria", criteria=[
-        {"text": "No byte loss at 921600 baud for 10 minutes", "status": "done",
-         "where": "drivers/uart_dma.c:212"},
-        {"text": "RX overrun is counted and reported", "status": "partial",
-         "where": "drivers/uart_dma.c:240"},
-        {"text": "Unit test reproduces the old bug", "status": "done",
-         "where": "tests/test_uart_dma.c:31"},
-    ])
-    run("ticket_step", step=3, status="waiting", note="Plan is ready. Approve it in the chat.")
-    send_chat_answer(ticket_id, open_question(read_ticket(ticket_id))["id"], "Approve")  # the human
-    run("ticket_step", step=3, status="done", note="Approved")
-    for n in (4, 5):
-        run("ticket_step", step=n, status="active")
-        run("ticket_step", step=n, status="done")
-    run("ticket_step", step=6, status="active")
-    run("ticket_review_round", round=1, confirmed=4, rejected=7, unsure=1, fixed=4, blocking_open=2)
-    run("ticket_review_round", round=2, confirmed=1, rejected=3, unsure=1, fixed=1, blocking_open=0)
-    run("ticket_step", step=6, status="done", note="2 rounds")
-    run("ticket_step", step=7, status="active")
-    run("ticket_step", step=7, status="done")
-    run("ticket_step", step=8, status="active")
-    run("ticket_ci", status="failed", mr_url="https://gitlab.example.com/fw/-/merge_requests/17",
-        note="unit-tests: test_rx_overrun")
-    run("ticket_ci", status="running", fix_push=True)
-    run("ticket_ci", status="passed", flaky=["hil-smoke"])
-    run("ticket_step", step=8, status="done")
-    run("ticket_step", step=9, status="active", note="Bench B, board rev C")
     print(f"\nState file: {ticket_path(ticket_id)}")
 
 
@@ -2123,6 +2237,24 @@ def send_chat_answer(ticket_id: str, qid: str, text: str) -> None:
     os.replace(tmp, folder / name)
 
 
+FILE_EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
+                   "NotebookEdit": "notebook_path"}
+
+
+def locked_edit_decision(t: dict, tool: str, tool_input: dict) -> str:
+    lock = t.get("locked_tests")
+    key = FILE_EDIT_TOOLS.get(tool)
+    if not lock or not key or t["current_step"] <= lock["step"] or not isinstance(tool_input.get(key), str):
+        return ""
+    rel = repo_relative(Path(lock["root"]), tool_input[key])
+    if rel not in lock["files"]:
+        return ""
+    reason = (f"{rel} is a locked test file of ticket {t['id']} (locked at step {lock['step']}). Make the code pass "
+              "the test, do not change the test. If the test is wrong, call ticket_needs_human.")
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+
+
 def hook_decision(data: dict) -> str:
     """Returns the hook output (JSON or text), or "" for no change."""
     event = data.get("hook_event_name")
@@ -2140,9 +2272,11 @@ def hook_decision(data: dict) -> str:
         t = read_ticket(tid) if tid else None
         q = open_question(t) if t else None
         if not q:
-            nxt = next_step(t) if t and not t.get("finished") else None
-            if nxt is None or any(s["status"] == "active" for s in t["steps"]):
+            if not t or t.get("finished"):
                 return ""
+            nxt = next_step(t)
+            if nxt is None or any(s["status"] == "active" for s in t["steps"]):
+                return locked_edit_decision(t, tool, data.get("tool_input") or {})
             reason = (f"You cannot use {tool} now: no stage of ticket {tid} is active. The stages go in order. "
                       f"Set the stage that you work on to active first: ticket_step with step {nxt['n']} "
                       f"({nxt['name']}) and status 'active'.")
@@ -2228,9 +2362,49 @@ def hook_cli() -> int:
     return 0
 
 
+def add_defaults() -> str:
+    """Add the default stages and profiles that the flows folder does not have. It never changes
+    or deletes a file that exists. Lists the files that are not the same as the default."""
+    folder = flows_dir()
+    if not folder.is_dir():
+        ensure_flows_folder()
+        return f"Made the flows folder {folder} with the default flows."
+    defaults = json.loads(default_flows_path().read_text(encoding="utf-8"))
+    current, _ = read_flows_folder(folder)
+    added, differ = [], []
+    for sid, st in defaults.get("stages", {}).items():
+        path = folder / "stages" / f"{sid}.md"
+        new = clean_stage(st)
+        if not path.exists():
+            write_text_atomic(path, stage_file_text(new))
+            added.append(f"stages/{sid}.md")
+        elif any((current["stages"].get(sid) or {}).get(k) != new.get(k)
+                 for k in ("name", "gate", "skill", "instructions")):
+            differ.append(f"stages/{sid}.md")
+    for pid, pr in defaults.get("profiles", {}).items():
+        path = folder / "profiles" / f"{pid}.md"
+        if not path.exists():
+            data = {"name": _text(pr.get("name"), 80) or pid, "description": _text(pr.get("description"), 300),
+                    "stages": list(pr.get("stages") or [])[:MAX_STAGES], "source": ""}
+            write_text_atomic(path, profile_file_text(data))
+            added.append(f"profiles/{pid}.md")
+        elif list((current["profiles"].get(pid) or {}).get("stages") or []) != list(pr.get("stages") or []):
+            differ.append(f"profiles/{pid}.md")
+    lines = [f"Flows folder: {folder}"]
+    lines.append("Added: " + (", ".join(added) if added else "nothing (you have all default stages and profiles)"))
+    if differ:
+        lines.append("Not changed, because they are not the same as the new default (your version stays): "
+                     + ", ".join(differ))
+        lines.append(f"To compare: {default_flows_path()}. Change them in the app (ticket-progress --flows).")
+    return "\n".join(lines)
+
+
 def main(argv: list[str]) -> int:
     if len(argv) > 1 and argv[1] == "hook":
         return hook_cli()
+    if len(argv) > 1 and argv[1] == "add-defaults":
+        print(add_defaults())
+        return 0
     if len(argv) > 1 and argv[1] in ("install-hook", "remove-hook"):
         # install-hook [settings.json]: default ~/.claude/settings.json
         path = Path(argv[2]).expanduser() if len(argv) > 2 else claude_settings_path()

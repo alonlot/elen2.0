@@ -152,16 +152,17 @@ class ToolTest(Base):
 
     def test_gate_waiting_and_approval(self):
         self.ok("ticket_start")
-        self.reach(3)
-        _, is_error = self.call("ticket_step", step=4, status="waiting")
+        g = next(x["n"] for x in self.state()["steps"] if x["gate"])
+        self.reach(g)
+        _, is_error = self.call("ticket_step", step=g + 1, status="waiting")
         self.assertTrue(is_error)
-        self.ok("ticket_step", step=3, status="waiting", note="approve the plan")
+        self.ok("ticket_step", step=g, status="waiting", note="approve the plan")
         s = self.state()
         self.assertEqual(s["status"], "waiting")
         self.assertEqual(s["attention"]["kind"], "gate")
-        self.assertIn("waits for the human", self.call("ticket_step", step=3, status="done")[0])
+        self.assertIn("waits for the human", self.call("ticket_step", step=g, status="done")[0])
         self.send({"kind": "answer", "question": s["questions"][-1]["id"], "choices": ["Approve"]})
-        self.ok("ticket_step", step=3, status="done")
+        self.ok("ticket_step", step=g, status="done")
         s = self.state()
         self.assertEqual(s["status"], "active")
         self.assertIsNone(s["attention"])
@@ -258,14 +259,15 @@ class ToolTest(Base):
     def test_get_and_list(self):
         self.ok("ticket_start", title="t")
         text, _ = tp.call_tool("ticket_get", {})
-        self.assertIn("T-1: 0/10", text)
+        self.assertIn("T-1: 0/12", text)
         self.assertEqual(json.loads(self.ok("ticket_get"))["title"], "t")
 
     def test_demo(self):
         tp.demo("DEMO-1")
         s = json.loads((self.dir / "DEMO-1.json").read_text())
-        self.assertEqual(s["current_step"], 9)
+        self.assertEqual(s["steps"][s["current_step"] - 1]["stage"], "hardware-test")
         self.assertEqual(s["status"], "active")
+        self.assertTrue(all(x["status"] == "done" for x in s["steps"][: s["current_step"] - 1]))
         self.assertEqual([f.name for f in self.dir.iterdir() if f.name.startswith(".tmp")], [])
 
 
@@ -377,9 +379,14 @@ class FlowTest(Base):
         self.assertTrue(where.endswith("default-flows.json"))
         self.assertEqual(flows["default_profile"], "firmware")
         firmware = flows["profiles"]["firmware"]
-        self.assertEqual(len(firmware["stages"]), 10)
+        self.assertEqual(len(firmware["stages"]), 12)
         gates = [flows["stages"][s]["gate"] for s in firmware["stages"]]
-        self.assertEqual([i + 1 for i, g in enumerate(gates) if g], [3, 10])
+        self.assertEqual([i + 1 for i, g in enumerate(gates) if g], [4, 12])
+        # The new flows and their skills.
+        self.assertEqual(flows["profiles"]["high-risk"]["stages"][3:6], ["grill-the-plan", "lock-test", "test-review"])
+        self.assertEqual(flows["profiles"]["bug-fix"]["stages"][0], "reproduce")
+        used = {x for prof in flows["profiles"].values() for x in prof["stages"]}
+        self.assertLessEqual(used, set(flows["stages"]))
         for sid in firmware["stages"]:
             self.assertIn(flows["stages"][sid]["icon"], ICON_NAMES)
 
@@ -448,10 +455,25 @@ class FlowTest(Base):
         self.ok("ticket_start", profile="review-only", reset=True)
         self.assertEqual(len(self.state()["steps"]), 1)
 
+    def test_add_defaults_keeps_your_files(self):
+        self.assertIn("Made the flows folder", tp.add_defaults())
+        (self.folder / "stages" / "lock-test.md").unlink()
+        (self.folder / "profiles" / "high-risk.md").unlink()
+        plan = self.folder / "stages" / "plan.md"
+        plan.write_text(plan.read_text().replace("Write a plan", "Write MY plan"))
+        mine = plan.read_text()
+        text = tp.add_defaults()
+        self.assertIn("stages/lock-test.md", text.splitlines()[1])
+        self.assertIn("profiles/high-risk.md", text.splitlines()[1])
+        self.assertIn("stages/plan.md", text.splitlines()[2])
+        self.assertEqual(plan.read_text(), mine)
+        self.assertIn("nothing", tp.add_defaults().splitlines()[1])
+        self.assertEqual(tp.load_flows_full()[2], [])
+
     def test_default_profile_without_name(self):
         self.ok("ticket_start")
         self.assertEqual(self.state()["profile"]["id"], "firmware")
-        self.assertEqual(len(self.state()["steps"]), 10)
+        self.assertEqual(len(self.state()["steps"]), 12)
 
 
 ICON_NAMES = set(re.findall(r"^    '?([a-z-]+)'?:", (HERE.parent / "gnome-extension" /
@@ -818,3 +840,49 @@ class HookTest(Base):
         with self.assertRaises(SystemExit):
             tp.set_hooks(path, True)
         self.assertEqual(path.read_text(), "{bad")
+
+
+class LockTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.dir / "project"
+        (self.repo / "tests").mkdir(parents=True)
+        (self.repo / "tests" / "test_uart.c").write_text("void test_a(void) { TEST_ASSERT(0); }\n")
+        (self.repo / "src.c").write_text("int x;\n")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.ok("ticket_start")
+        self.hook = HookTest.hook.__get__(self)
+
+    def deny(self, tool, **kw):
+        out = self.hook(tool, **kw)
+        return bool(out) and out["permissionDecision"] == "deny"
+
+    def test_locked_tests_cannot_change(self):
+        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        text, err = self.call("ticket_lock_tests", files=["tests/test_uart.c"])
+        self.assertTrue(err)  # no active stage
+        self.ok("ticket_step", step=1, status="active")
+        for bad in (["../outside.c"], ["tests/nope.c"], []):
+            self.assertTrue(self.call("ticket_lock_tests", files=bad)[1], bad)
+        self.ok("ticket_lock_tests", files=[str(self.repo / "tests" / "test_uart.c")])
+        self.assertEqual(list(self.state()["locked_tests"]["files"]), ["tests/test_uart.c"])
+        test_file = self.repo / "tests" / "test_uart.c"
+        # In the lock stage the test can still change.
+        self.assertFalse(self.deny("Edit", file_path=str(test_file)))
+        self.ok("ticket_step", step=1, status="done")
+        self.ok("ticket_step", step=2, status="active")
+        # Later: the hook refuses edits to the locked file, not to other files.
+        self.assertTrue(self.deny("Edit", file_path=str(test_file)))
+        self.assertTrue(self.deny("Write", file_path="tests/test_uart.c"))
+        self.assertFalse(self.deny("Edit", file_path=str(self.repo / "src.c")))
+        # A change with Bash: the server refuses to pass the stage.
+        original = test_file.read_text()
+        test_file.write_text("void test_a(void) { TEST_ASSERT(1); }\n")
+        text, err = self.call("ticket_step", step=2, status="done")
+        self.assertTrue(err)
+        self.assertIn("locked test files changed: tests/test_uart.c", text)
+        test_file.write_text(original)
+        self.ok("ticket_step", step=2, status="done")
+        # Going back to the lock stage removes the lock.
+        self.ok("ticket_step", step=1, status="active")
+        self.assertIsNone(self.state()["locked_tests"])

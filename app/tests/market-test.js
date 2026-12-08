@@ -157,7 +157,10 @@ try {
     plan = await M.planInstall(bob, b, 'flow', 'tiny-flow', 2);
     ok(plan.profile === 'tiny-flow' && plan.skills[0].state === 'update' && plan.skills[0].version === 2, 'plan: update');
     res = await M.runInstall(bob, b, plan);
-    ok(b.profileIds().length === 1 + 2 && b.stageIds().length === 10 + 2,
+    const defaults = JSON.parse(new TextDecoder().decode(
+        GLib.file_get_contents(GLib.build_filenamev([repo, 'mcp', 'default-flows.json']))[1]));
+    const nProfiles = Object.keys(defaults.profiles).length, nStages = Object.keys(defaults.stages).length;
+    ok(b.profileIds().length === nProfiles + 1 && b.stageIds().length === nStages + 2,
         `no new copies (${b.profileIds().length} profiles, ${b.stageIds().length} stages)`);
     ok(b.stage(b.profile('tiny-flow').stages[1]).description === 'Done.', 'stage updated');
     ok(read(`${bobSkill}/SKILL.md`).includes('short questions'), 'skill updated');

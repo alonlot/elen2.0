@@ -11,7 +11,9 @@ and show your progress in the GNOME panel.
 
 ## Start
 1. Find the profile. If the human names a profile ("profile small-change", "with the
-   firmware flow"), use it. Else use the default profile.
+   firmware flow"), use it. Else, for a bug report propose `bug-fix`, and for a bootloader,
+   linker, startup, ISR, RTOS, OTA or crypto change propose `high-risk`, and ask. Else use
+   the default profile.
 2. Call `flow_get` with that profile (no profile = the default). It gives the stages in
    order. Each stage has a number, a name, a skill, `skill_path`, instructions and `gate`.
    If the profile does not exist, the result lists the profiles: ask the human which one.
@@ -64,6 +66,11 @@ requirements interview (grill-me):
 When instructions say "go back to the <name> stage" (for example a CI fix goes back to
 the cheap checks), call `ticket_step` on that stage with `active`. The later stages become
 pending. Do them again, so the commit that merges is the commit that passed all stages.
+
+## Locked tests
+After the lock-test stage, the locked tests are the contract. Make the code pass them. Do
+not change them: the server refuses to pass a stage if one changed, and the hook refuses
+edits. If a locked test is wrong, call `ticket_needs_human` with the evidence.
 
 ## Loops
 - Review loop: after each round, `ticket_review_round` with the verifier counts. The
