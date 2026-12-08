@@ -249,7 +249,7 @@ Remove: `./uninstall.sh`.
 | `profile_save` | Make or change a profile from stage IDs (writes `profiles/<id>.md`). Refuses unknown stages, and an ID that exists without `replace`. `make_default`. |
 | `flow_check` | Problems (files that cannot be read, missing stages, missing SKILL.md files) and warnings (no human gate, unused stages, skills that are not installed). |
 | `ticket_start` | Start to show a ticket with a flow profile. Set the title, Jira link and branch. `reset` starts over. Links the T3 Code thread (or give `t3_thread_id`). |
-| `ticket_step` | Set a stage (by number or stage ID) to `active`, `done`, `failed`, or `waiting` (only on a human-gate stage). Going back to an earlier stage sets the later stages to pending again. |
+| `ticket_step` | Set a stage (by number or stage ID) to `active`, `done`, `failed`, or `waiting` (only on a human-gate stage). The stages go in order: a stage starts only when the stages before it are done. Going back to an earlier stage sets the later stages to pending again. |
 | `ticket_criteria` | The acceptance criteria and their status (`open`, `done`, `partial`, `missing`) with file:line. |
 | `ticket_review_round` | The verifier counts of one review round, and the blocking findings that stay open. |
 | `ticket_ci` | The draft MR link, the pipeline status, the CI fix pushes and the flaky jobs. |
@@ -276,6 +276,24 @@ talk, for example the requirements interview, while Claude runs in a terminal or
   messages to its result. A message cannot stop Claude in the middle of a long command.
 - The panel shows the question and an "Answer in app" button.
 
+### The stages go in order
+
+The server enforces the order of the flow profile:
+
+- A stage starts (`active` or `waiting`) only when all the stages before it are `done`.
+  To go to the next stage, Claude must set the current stage to `done`.
+- Only the stage that is active (or waiting) can become `done` or `failed`. A failed stage
+  must run again and become done before the next stage.
+- Going back to an earlier stage is permitted (for example a CI fix goes back to the cheap
+  checks). The later stages become pending and must run again.
+- `ticket_finish` needs all stages done. If Claude cannot finish a stage, it must call
+  `ticket_needs_human`.
+- With the gate hook: Claude cannot edit files or run commands while no stage is active.
+  Thus all work belongs to a stage.
+
+The server cannot check that the work of a stage is really done. It checks only that
+Claude said so, in the correct order.
+
 ### The gate hook: Claude must wait
 
 `install.sh` adds a Claude Code hook to `~/.claude/settings.json` (`--no-hook` to skip it).
@@ -296,6 +314,8 @@ It works in the terminal and in T3 Code. Claude still runs where it runs now.
 What the hook cannot do:
 - Claude can end its turn and say "done" in the chat. It cannot change files while it waits.
 - Claude can skip the ticket tools completely. Then the hook does not know the ticket.
+- Claude can mark a stage done when its work is not done. The order is enforced, the
+  quality of the work is not.
 - If the hook fails (for example a broken state file), it lets the tool call go on, so that
   a bug does not stop all your Claude sessions. The error goes to the hook log of Claude Code.
 - T3 Code with its own Claude home reads only the project settings. Add the hook there:

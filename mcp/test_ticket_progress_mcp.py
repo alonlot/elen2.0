@@ -68,6 +68,14 @@ class Base(unittest.TestCase):
         else:
             write()
 
+    def reach(self, n):
+        """Do all steps before step n in order, as Claude must."""
+        for k in range(1, n):
+            self.ok("ticket_step", step=k, status="active")
+            if self.state()["steps"][k - 1]["gate"]:
+                self.approve(k)
+            self.ok("ticket_step", step=k, status="done")
+
     def approve(self, n, choice="Approve", text=""):
         """Ask for the gate of step n and answer it as the human in the app."""
         self.ok("ticket_step", step=n, status="waiting", note="ok?")
@@ -144,6 +152,7 @@ class ToolTest(Base):
 
     def test_gate_waiting_and_approval(self):
         self.ok("ticket_start")
+        self.reach(3)
         _, is_error = self.call("ticket_step", step=4, status="waiting")
         self.assertTrue(is_error)
         self.ok("ticket_step", step=3, status="waiting", note="approve the plan")
@@ -216,7 +225,7 @@ class ToolTest(Base):
         self.ok("ticket_start")
         self.ok("ticket_needs_human", reason="Hook blocked an edit", details="tests/x.c")
         self.assertEqual(self.state()["status"], "blocked")
-        self.ok("ticket_step", step=2, status="active")
+        self.ok("ticket_step", step=1, status="active")
         self.assertEqual(self.state()["status"], "active")
 
     def test_criteria_and_finish(self):
@@ -227,8 +236,11 @@ class ToolTest(Base):
         self.assertEqual([c["status"] for c in s["criteria"]], ["done", "open"])
         _, is_error = self.call("ticket_criteria", criteria=[{"text": "a", "status": "bad"}])
         self.assertTrue(is_error)
-        text = self.ok("ticket_finish", summary="done")
+        text, err = self.call("ticket_finish", summary="done")
+        self.assertTrue(err)
         self.assertIn("not done", text)
+        self.reach(len(self.state()["steps"]) + 1)
+        self.ok("ticket_finish", summary="done")
         s = self.state()
         self.assertEqual(s["status"], "done")
         # Work after the hand over opens the ticket again.
@@ -414,6 +426,7 @@ class FlowTest(Base):
         # Only 3 steps, and only step 3 is a gate.
         self.assertTrue(self.call("ticket_step", step=4, status="active")[1])
         self.assertTrue(self.call("ticket_step", step=1, status="waiting")[1])
+        self.reach(3)
         self.approve(3)
         self.assertEqual(self.state()["status"], "waiting")
         # A stage ID works in place of the number.
@@ -621,6 +634,7 @@ class QuestionTest(Base):
 
     def test_gate_is_a_question(self):
         gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        self.reach(gate)
         text = self.ok("ticket_step", step=gate, status="waiting", note="Approve the plan?")
         self.assertIn("ticket_wait_answer", text)
         q = self.state()["questions"][-1]
@@ -634,6 +648,7 @@ class QuestionTest(Base):
 
     def test_claude_cannot_pass_a_gate_alone(self):
         gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        self.reach(gate)
         # No skip: a later step needs the gate done.
         text, err = self.call("ticket_step", step=gate + 1, status="active")
         self.assertTrue(err)
@@ -663,6 +678,7 @@ class QuestionTest(Base):
 
     def test_a_refused_step_keeps_the_answer(self):
         gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        self.reach(gate)
         self.ok("ticket_step", step=gate, status="waiting")
         self.send({"kind": "message", "text": "look at the DMA too"})
         text, err = self.call("ticket_step", step=1, status="active")
@@ -703,6 +719,8 @@ class HookTest(Base):
         # The session is linked to the ticket by its ticket tool calls.
         self.assertFalse(self.denied("mcp__ticket-progress__ticket_step", ticket_id="T-1"))
         self.assertEqual(tp.session_ticket("sess-1"), "T-1")
+        self.assertIn("no stage of ticket T-1 is active", self.hook("Edit")["permissionDecisionReason"])
+        self.ok("ticket_step", step=1, status="active")
         self.assertFalse(self.denied("Edit", file_path="/x"))
         self.ok("ticket_ask", question="Which UART?", wait_seconds=0)
         for tool in ("Edit", "Write", "Bash", "MultiEdit", "NotebookEdit", "Agent", "Task", "mcp__jira__create_issue"):
@@ -736,8 +754,37 @@ class HookTest(Base):
         self.assertIn("Choice: Approve", self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0))
         self.assertEqual(self.state()["questions"][-1]["answer"]["via"], "chat")
         self.ok("ticket_step", step=gate, status="done")
+        self.assertTrue(self.denied("Edit"))  # between two stages
+        self.ok("ticket_step", step=gate + 1, status="active")
         self.assertFalse(self.denied("Edit"))
         self.assertEqual(self.hook(prompt="thanks"), "")  # no open question: nothing to do
+
+    def test_stages_go_in_order(self):
+        self.hook("mcp__ticket-progress__ticket_start", ticket_id="T-1")
+        text, err = self.call("ticket_step", step=2, status="active")
+        self.assertTrue(err)
+        self.assertIn("Step 1 (Requirements) is not done", text)
+        self.assertIn("not started", self.call("ticket_step", step=1, status="done")[0])
+        self.ok("ticket_step", step=1, status="active")
+        # The next stage does not start while the current one is active.
+        self.assertTrue(self.call("ticket_step", step=2, status="active")[1])
+        self.ok("ticket_step", step=1, status="done")
+        self.assertIn("step 2 (Ticket) and status 'active'", self.hook("Write")["permissionDecisionReason"])
+        self.ok("ticket_step", step=2, status="active")
+        self.assertFalse(self.denied("Write"))
+        # A failed stage must run again and become done before the next one.
+        self.ok("ticket_step", step=2, status="failed")
+        self.assertTrue(self.call("ticket_step", step=3, status="active")[1])
+        self.assertTrue(self.call("ticket_finish", summary="x")[1])
+        self.ok("ticket_step", step=2, status="active")
+        self.ok("ticket_step", step=2, status="done")
+        # Going back is permitted: the later stages are pending again.
+        self.ok("ticket_step", step=1, status="active")
+        self.assertEqual(self.state()["steps"][1]["status"], "pending")
+        # After the hand over the hook does nothing.
+        self.reach(len(self.state()["steps"]) + 1)
+        self.ok("ticket_finish", summary="all done")
+        self.assertFalse(self.denied("Write"))
 
     def test_bad_input_lets_the_call_go_on(self):
         for data in ({}, {"hook_event_name": "PreToolUse", "session_id": "../x", "tool_name": "Edit"},

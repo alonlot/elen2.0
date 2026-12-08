@@ -1122,7 +1122,7 @@ def tool_ticket_step(args: dict) -> str:
         gate_q = open_gate(t)
         if gate_q and not (status == "waiting" and gate_q.get("stage") == n):
             raise ToolError(gate_wait_text(t, gate_q) + messages_text(new_msgs))
-        check_gates_before(t, n)
+        check_order(t, n, status)
         if status == "done" and step["gate"]:
             check_gate_approved(t, n)
         if status == "waiting" and not step["gate"]:
@@ -1450,13 +1450,25 @@ def gate_wait_text(t: dict, q: dict) -> str:
             f"Call ticket_wait_answer with question_id {q['id']!r} to wait, or end your turn and wait.")
 
 
-def check_gates_before(t: dict, n: int) -> None:
-    """A step after a human gate can start only when the gate is done (approved)."""
+def check_order(t: dict, n: int, status: str) -> None:
+    """The stages go in order: a stage starts only when all stages before it are done, and only the
+    started stage can become done or failed."""
     for s in t["steps"][: n - 1]:
-        if s["gate"] and s["status"] != "done":
+        if s["status"] == "done":
+            continue
+        if s["gate"]:
             raise ToolError(
                 f"Step {s['n']} ({s['name']}) is a human gate and is not approved. Ask for the approval "
                 f"first: ticket_step with step {s['n']} and status 'waiting', then wait for the answer.")
+        raise ToolError(
+            f"Step {s['n']} ({s['name']}) is not done. The stages go in order: finish step {s['n']} and "
+            f"set it to done (ticket_step with step {s['n']} and status 'done') before step {n}.")
+    if status in ("done", "failed") and t["steps"][n - 1]["status"] not in ("active", "waiting"):
+        raise ToolError(f"Step {n} is not started. Set it to active first, do the work, then set it to {status}.")
+
+
+def next_step(t: dict) -> dict | None:
+    return next((s for s in t["steps"] if s["status"] != "done"), None)
 
 
 def check_gate_approved(t: dict, n: int) -> None:
@@ -1469,8 +1481,8 @@ def check_gate_approved(t: dict, n: int) -> None:
             "then wait for the answer.")
     if "Request changes" in a.get("choices", []):
         raise ToolError(
-            f"The human asked for changes on step {n}: {a.get('text') or '(no text)'}. Do the changes, then "
-            "ask for the approval again with status 'waiting'.")
+            f"The human asked for changes on step {n}: {a.get('text') or '(no text)'}. Set step {n} to active, "
+            "do the changes, then ask for the approval again with status 'waiting'.")
 
 
 def add_question(t: dict, text: str, choices: list[dict], recommended: str = "", multi: bool = False,
@@ -1563,15 +1575,15 @@ def tool_ticket_finish(args: dict) -> str:
     summary = clean_text(args.get("summary"), "summary", limit=1500, required=True)
     with locked_ticket(ticket_id) as t:
         open_steps = [s["n"] for s in t["steps"] if s["status"] != "done"]
+        if open_steps:
+            raise ToolError(
+                f"Steps {', '.join(map(str, open_steps))} are not done. Do all stages in order before you hand "
+                "over. If you cannot finish a stage, call ticket_needs_human and tell the human.")
         t["summary"] = summary
         t["finished"] = now()
         t["attention"] = None
         add_log(t, "Handed over to the human. " + summary)
-    warn = ""
-    if open_steps:
-        warn = (f" Note: steps {', '.join(map(str, open_steps))} are not done. "
-                "Say this in your report.")
-    return f"Ticket {ticket_id} is marked as handed over.{warn}"
+    return f"Ticket {ticket_id} is marked as handed over."
 
 
 def tool_ticket_get(args: dict) -> str:
@@ -1629,6 +1641,8 @@ TOOLS: list[dict] = [
             "of the ticket, numbered from 1 (see the ticket_start result or flow_get). Give the "
             "number in 'step', or the stage ID in 'stage'. "
             "Set 'active' when a stage starts and 'done' or 'failed' when it ends. "
+            "The stages go in order: a stage starts only when all stages before it are done, so set "
+            "the current stage to 'done' before you start the next one. "
             "Use 'waiting' only on a human-gate stage when you wait for the human. "
             "When you go back to an earlier stage (for example a CI fix goes back to the cheap "
             "checks), set that stage to 'active': the later stages become pending again."),
@@ -1804,8 +1818,8 @@ TOOLS: list[dict] = [
     {
         "name": "ticket_finish",
         "description": (
-            "Mark the ticket as handed over to the human at the end of the last stage. "
-            "Give a short summary: what was done and what was not done."),
+            "Mark the ticket as handed over to the human at the end of the last stage. All stages "
+            "must be done. Give a short summary: what was done and what was not done."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2126,7 +2140,14 @@ def hook_decision(data: dict) -> str:
         t = read_ticket(tid) if tid else None
         q = open_question(t) if t else None
         if not q:
-            return ""
+            nxt = next_step(t) if t and not t.get("finished") else None
+            if nxt is None or any(s["status"] == "active" for s in t["steps"]):
+                return ""
+            reason = (f"You cannot use {tool} now: no stage of ticket {tid} is active. The stages go in order. "
+                      f"Set the stage that you work on to active first: ticket_step with step {nxt['n']} "
+                      f"({nxt['name']}) and status 'active'.")
+            return json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
         if inbox_files(tid):
             reason = (f"The human answered in the Ticket Progress app or the chat. Before you use {tool}, call "
                       f"ticket_wait_answer with ticket_id {tid!r} and question_id {q['id']!r} to read the answer.")

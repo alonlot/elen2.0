@@ -41,6 +41,11 @@ and show your progress in the GNOME panel.
 Do the stages in the order of the profile, all of them. The human sets the order. If you
 think that a stage is wrong for this ticket, stop and ask.
 
+The server enforces the order: a stage starts only when all stages before it are done,
+only the active stage can become done, and `ticket_finish` needs all stages done. A hook
+refuses edits and commands while no stage is active. If a stage does not apply to this
+ticket, ask the human; if they agree, set it to `done` with a note that says why.
+
 ## Questions and messages
 The Ticket Progress app shows your questions with buttons and a text field, like the
 question tool in the chat. Use it in all stages that need the human, for example the
