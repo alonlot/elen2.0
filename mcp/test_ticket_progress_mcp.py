@@ -72,9 +72,22 @@ class Base(unittest.TestCase):
         """Do all steps before step n in order, as Claude must."""
         for k in range(1, n):
             self.ok("ticket_step", step=k, status="active")
-            if self.state()["steps"][k - 1]["gate"]:
+            step = self.state()["steps"][k - 1]
+            if step["gate"]:
                 self.approve(k)
+            if step.get("stage") == tp.VERIFY_STAGE:
+                self.passing_repo()
+                self.ok("ticket_run_tests")
             self.ok("ticket_step", step=k, status="done")
+
+    def passing_repo(self):
+        """A git repository in the project folder whose test command passes."""
+        repo = Path(self.state()["project_dir"])
+        if not (repo / ".git").exists():
+            (repo / ".claude").mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        if not (repo / ".claude" / "test-command").exists():
+            (repo / ".claude" / "test-command").write_text("true\n")
 
     def approve(self, n, choice="Approve", text=""):
         """Ask for the gate of step n and answer it as the human in the app."""
@@ -137,11 +150,7 @@ class ToolTest(Base):
 
     def test_steps_and_going_back(self):
         self.ok("ticket_start", title="t")
-        for n in range(1, 9):
-            self.ok("ticket_step", step=n, status="active")
-            if self.state()["steps"][n - 1]["gate"]:
-                self.approve(n)
-            self.ok("ticket_step", step=n, status="done")
+        self.reach(9)
         text = self.ok("ticket_step", step=5, status="active", note="CI fix")
         self.assertIn("6, 7, 8", text)
         s = self.state()
@@ -259,7 +268,7 @@ class ToolTest(Base):
     def test_get_and_list(self):
         self.ok("ticket_start", title="t")
         text, _ = tp.call_tool("ticket_get", {})
-        self.assertIn("T-1: 0/12", text)
+        self.assertIn("T-1: 0/13", text)
         self.assertEqual(json.loads(self.ok("ticket_get"))["title"], "t")
 
     def test_demo(self):
@@ -379,9 +388,9 @@ class FlowTest(Base):
         self.assertTrue(where.endswith("default-flows.json"))
         self.assertEqual(flows["default_profile"], "firmware")
         firmware = flows["profiles"]["firmware"]
-        self.assertEqual(len(firmware["stages"]), 12)
+        self.assertEqual(len(firmware["stages"]), 13)
         gates = [flows["stages"][s]["gate"] for s in firmware["stages"]]
-        self.assertEqual([i + 1 for i, g in enumerate(gates) if g], [4, 12])
+        self.assertEqual([i + 1 for i, g in enumerate(gates) if g], [4, 13])
         # The new flows and their skills.
         self.assertEqual(flows["profiles"]["high-risk"]["stages"][3:6], ["grill-the-plan", "lock-test", "test-review"])
         self.assertEqual(flows["profiles"]["bug-fix"]["stages"][0], "reproduce")
@@ -473,7 +482,7 @@ class FlowTest(Base):
     def test_default_profile_without_name(self):
         self.ok("ticket_start")
         self.assertEqual(self.state()["profile"]["id"], "firmware")
-        self.assertEqual(len(self.state()["steps"]), 12)
+        self.assertEqual(len(self.state()["steps"]), 13)
 
 
 ICON_NAMES = set(re.findall(r"^    '?([a-z-]+)'?:", (HERE.parent / "gnome-extension" /
@@ -849,9 +858,47 @@ class LockTest(Base):
         (self.repo / "tests").mkdir(parents=True)
         (self.repo / "tests" / "test_uart.c").write_text("void test_a(void) { TEST_ASSERT(0); }\n")
         (self.repo / "src.c").write_text("int x;\n")
+        # The "test command": it passes when the product code has the fix.
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "test-command").write_text("# the tests\ngrep -q FIXED src.c\n")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
         self.ok("ticket_start")
         self.hook = HookTest.hook.__get__(self)
+
+    def test_run_tests_uses_the_repo_command(self):
+        self.ok("ticket_step", step=1, status="active")
+        text, err = self.call("ticket_run_tests", command="true")
+        self.assertTrue(err)
+        self.assertIn("grep -q FIXED src.c", text)
+        (self.repo / ".claude" / "test-command").unlink()
+        self.assertIn("PASSED", self.ok("ticket_run_tests", command="true"))
+        self.assertIn("the human must check", self.ok("ticket_run_tests", command="true"))
+        self.assertIn("TIMEOUT", self.ok("ticket_run_tests", command="sleep 5", timeout_seconds=1))
+
+    def test_verify_stage_needs_a_passing_server_run(self):
+        self.ok("profile_save", id="tdd", name="TDD", stages=["lock-test", "implement-to-tests", "verify-tests"])
+        self.ok("ticket_start", profile="tdd", reset=True)
+        self.ok("ticket_step", step=1, status="active")
+        self.ok("ticket_run_tests")
+        self.ok("ticket_lock_tests", files=["tests/test_uart.c"])
+        self.ok("ticket_step", step=1, status="done")
+        self.ok("ticket_step", step=2, status="active")
+        self.ok("ticket_step", step=2, status="done")  # Claude says it passes; it does not
+        self.ok("ticket_step", step=3, status="active")
+        self.assertIn("ran the tests in this stage", self.call("ticket_step", step=3, status="done")[0])
+        self.ok("ticket_run_tests")
+        self.assertIn("last test run failed", self.call("ticket_step", step=3, status="done")[0])
+        # Back to Implement, fix the product code, then verify again.
+        self.ok("ticket_step", step=2, status="active")
+        (self.repo / "src.c").write_text("int x; /* FIXED */\n")
+        self.ok("ticket_step", step=2, status="done")
+        self.ok("ticket_step", step=3, status="active")
+        self.assertIn("PASSED", self.ok("ticket_run_tests"))
+        # A change after the passing run: run again.
+        (self.repo / "src.c").write_text("int x; /* FIXED */ int y;\n")
+        self.assertIn("changed after the passing", self.call("ticket_step", step=3, status="done")[0])
+        self.ok("ticket_run_tests")
+        self.ok("ticket_step", step=3, status="done")
 
     def deny(self, tool, **kw):
         out = self.hook(tool, **kw)
@@ -864,7 +911,11 @@ class LockTest(Base):
         self.ok("ticket_step", step=1, status="active")
         for bad in (["../outside.c"], ["tests/nope.c"], []):
             self.assertTrue(self.call("ticket_lock_tests", files=bad)[1], bad)
+        # No lock without a failing server run.
+        self.assertIn("must fail before the lock", self.call("ticket_lock_tests", files=["tests/test_uart.c"])[0])
+        self.assertIn("FAILED: exit code 1", self.ok("ticket_run_tests"))
         self.ok("ticket_lock_tests", files=[str(self.repo / "tests" / "test_uart.c")])
+        self.assertEqual(self.state()["locked_tests"]["command"], "grep -q FIXED src.c")
         self.assertEqual(list(self.state()["locked_tests"]["files"]), ["tests/test_uart.c"])
         test_file = self.repo / "tests" / "test_uart.c"
         # In the lock stage the test can still change.

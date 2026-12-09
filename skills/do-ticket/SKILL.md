@@ -72,6 +72,10 @@ After the lock-test stage, the locked tests are the contract. Make the code pass
 not change them: the server refuses to pass a stage if one changed, and the hook refuses
 edits. If a locked test is wrong, call `ticket_needs_human` with the evidence.
 
+The server runs the tests, not you: `ticket_run_tests`. The lock needs a failing server run,
+and the "Tests pass" stage needs a passing server run on the current code. If it fails, go
+back to Implement, fix the product code, and run again.
+
 ## Loops
 - Review loop: after each round, `ticket_review_round` with the verifier counts. The
   server stops the loop at 3 rounds.

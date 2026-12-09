@@ -21,7 +21,7 @@ high   **/Kconfig*
 high   **/*.dts
 high   **/*.dtsi
 # The rules and the checks themselves
-high   .claude/**
+high   .claude/**          # also .claude/test-command and .claude/risk-tiers
 high   .gitlab-ci.yml
 high   CODEOWNERS
 

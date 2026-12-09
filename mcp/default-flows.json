@@ -122,12 +122,12 @@
   },
   "lock-test": {
    "name": "Lock the test",
-   "icon": "test",
+   "icon": "lock",
    "description": "Failing tests for each criterion are committed and locked.",
    "skill": "lock-test",
    "skill_path": "",
    "gate": false,
-   "instructions": "Use the lock-test skill. Write at least one test for each acceptance criterion (a bug: the reproduction is the first test). Expected values come from the ticket, the spec or the datasheet, not from the code. Run them and show that each new test fails for the correct reason (an assertion, not a build error) and that the old tests pass. Commit only the tests, then call ticket_lock_tests with the test files. No product code in this stage."
+   "instructions": "Use the lock-test skill. Write at least one test for each acceptance criterion (a bug: the reproduction is the first test). Expected values come from the ticket, the spec or the datasheet, not from the code. Commit only the tests. Then call ticket_run_tests: the server runs the test command, and the run must fail. Show that each new test fails for the correct reason (an assertion, not a build error) and that the old tests pass. Then call ticket_lock_tests with the test files. The server refuses the lock without a failing run on the current code. No product code in this stage."
   },
   "test-review": {
    "name": "Test review",
@@ -145,7 +145,7 @@
    "skill": "",
    "skill_path": "",
    "gate": false,
-   "instructions": "Make the locked tests pass with a correct change to the product code. Do not change the locked tests: the server checks them and the hook refuses edits. You can add more tests in new files. Follow the approved plan or design. If the code must differ from the design, update docs/design/<TICKET-ID>.yaml and tell the human. At the end, run the risk-tier skill on the real diff. If the tier is higher than planned, call ticket_needs_human. Done when: all locked tests and all old tests pass (show the output)."
+   "instructions": "Make the locked tests pass with a correct change to the product code. Do not change the locked tests: the server checks them and the hook refuses edits. You can add more tests in new files. Follow the approved plan or design. If the code must differ from the design, update docs/design/<TICKET-ID>.yaml and tell the human. At the end, run the risk-tier skill on the real diff. If the tier is higher than planned, call ticket_needs_human. Done when: all locked tests and all old tests pass on your machine. The next stage (Tests pass) checks it with a server run."
   },
   "mutation-check": {
    "name": "Mutation check",
@@ -155,6 +155,15 @@
    "skill_path": "",
    "gate": false,
    "instructions": "Run the mutation command from CLAUDE.md on the changed code only (for Mull: only the lines of the git diff). Report the mutation score of the changed code and each surviving mutant. For a surviving mutant: add a test in a new file that kills it, or explain why the mutant does not change the behavior. Do not change the locked tests. Done when: the score is at or above the threshold in CLAUDE.md. If CLAUDE.md has no mutation command or no threshold, ask the human with ticket_ask (skip with a reason, or stop). Do not install tools."
+  },
+  "verify-tests": {
+   "name": "Tests pass",
+   "icon": "test",
+   "description": "The server ran the tests: all pass on the current code.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Call ticket_run_tests. The server runs the same test command as at the lock and records the result. Do not change code in this stage. If the run fails: go back to the Implement stage (ticket_step active), fix the product code, then come back here and run again. Never change the locked tests. Show the summary of the output (the number of tests, the locked tests that pass). Done when: the last server run passed and the code did not change after it. The server refuses done in other cases."
   }
  },
  "profiles": {
@@ -168,6 +177,7 @@
     "plan",
     "lock-test",
     "implement-to-tests",
+    "verify-tests",
     "cheap-checks",
     "review-loop",
     "final-checks",
@@ -198,6 +208,7 @@
     "plan",
     "lock-test",
     "implement-to-tests",
+    "verify-tests",
     "cheap-checks",
     "review-loop",
     "mr-ci",
@@ -216,6 +227,7 @@
     "lock-test",
     "test-review",
     "implement-to-tests",
+    "verify-tests",
     "cheap-checks",
     "mutation-check",
     "review-loop",

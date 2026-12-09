@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1126,6 +1127,8 @@ def tool_ticket_step(args: dict) -> str:
         check_order(t, n, status)
         if status == "done" and step["gate"]:
             check_gate_approved(t, n)
+        if status == "done" and step.get("stage") == VERIFY_STAGE:
+            check_tests_passed(t, n)
         lock = t.get("locked_tests")
         if lock and n > lock["step"]:
             changed = locked_changes(t)
@@ -1508,12 +1511,115 @@ def locked_changes(t: dict) -> list[str]:
     return [p for p, h in lock["files"].items() if current.get(p) != h]
 
 
+# ---- test runs: the server runs the test command, so the result is not the word of the agent ----
+MAX_TEST_RUNS = 20
+TEST_TIMEOUT_DEFAULT = 900
+TEST_TIMEOUT_MAX = 3600
+VERIFY_STAGE = "verify-tests"  # a stage with this ID is done only after a passing run
+
+
+def code_fingerprint(root: Path) -> str:
+    """A git tree hash of the working tree (committed, changed and new files, not the ignored
+    ones). The same hash = the same code."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}
+
+        def git(*a: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True,
+                                  timeout=60, env=env)
+        git("read-tree", "HEAD")  # fails in a repository with no commit: then all files are new
+        if git("add", "-A").returncode:
+            return ""
+        r = git("write-tree")
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def repo_test_command(root: Path) -> str:
+    """The test command of the repository: the first line of .claude/test-command (protect the
+    file with CODEOWNERS), or "" when there is no such file."""
+    try:
+        lines = (root / ".claude" / "test-command").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    return next((x.strip() for x in lines if x.strip() and not x.strip().startswith("#")), "")
+
+
+def last_run(t: dict) -> dict | None:
+    runs = t.get("test_runs") or []
+    return runs[-1] if runs else None
+
+
+def tool_ticket_run_tests(args: dict) -> str:
+    ticket_id = args.get("ticket_id")
+    wanted = clean_text(args.get("command"), "command", limit=1000)
+    timeout = clean_int(args.get("timeout_seconds", TEST_TIMEOUT_DEFAULT), "timeout_seconds", 1, TEST_TIMEOUT_MAX)
+    t = read_ticket(ticket_id) if TICKET_ID_RE.match(str(ticket_id)) else None
+    if t is None:
+        raise ToolError(f"Ticket {ticket_id} does not exist. Call ticket_start first.")
+    n = t["current_step"]
+    if not n or t["steps"][n - 1]["status"] != "active":
+        raise ToolError("Run the tests in the active stage.")
+    root = git_root(t.get("project_dir") or project_dir())
+    fixed = repo_test_command(root)
+    locked = (t.get("locked_tests") or {}).get("command", "")
+    command = fixed or locked or wanted
+    if not command:
+        raise ToolError("Give the test command (from CLAUDE.md), or add it to .claude/test-command in the repository.")
+    if wanted and wanted != command:
+        source = ".claude/test-command" if fixed else "the lock of the tests"
+        raise ToolError(f"The test command is {command!r} (from {source}). Do not give another command.")
+    started = time.monotonic()
+    try:
+        # A new process group: on a timeout, stop the test processes too, not only bash.
+        proc = subprocess.Popen(["bash", "-c", command], cwd=root, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        raise ToolError(f"Cannot run the test command: {e}") from None
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        out, _ = proc.communicate()
+        code = -1
+        out += f"\nTIMEOUT after {timeout} s: the test processes were stopped.".encode()
+    output = out.decode(errors="replace")
+    run = {"at": now(), "step": n, "command": command, "source": "repo" if fixed else "agent",
+           "exit": code, "passed": code == 0, "seconds": round(time.monotonic() - started, 1),
+           "fingerprint": code_fingerprint(root), "output": output[-4000:]}
+    with locked_ticket(ticket_id) as t:
+        t.setdefault("test_runs", []).append(run)
+        t["test_runs"] = t["test_runs"][-MAX_TEST_RUNS:]
+        add_log(t, f"Tests {'passed' if run['passed'] else 'FAILED'} (exit {code}, {run['seconds']} s): {command[:80]}",
+                "info" if run["passed"] else "warn")
+    note = "" if fixed else (" The command came from you, not from .claude/test-command: the human must check "
+                             "that it is the real test command.")
+    return (f"{'PASSED' if run['passed'] else 'FAILED'}: exit code {code}, {run['seconds']} s. Command: {command}.{note}\n"
+            f"Last lines of the output:\n{output[-2500:]}")
+
+
 def lock_changed_text(t: dict, changed: list[str]) -> str:
     lock = t["locked_tests"]
     return (f"The locked test files changed: {', '.join(changed[:10])}. The tests were locked at step {lock['step']}. "
             "Make the code pass the tests, do not change the tests. Restore them with git (for example "
             "git checkout -- <file>). If a test is wrong, call ticket_needs_human: to change a locked test, "
             f"go back to step {lock['step']} with the agreement of the human.")
+
+
+def check_tests_passed(t: dict, n: int) -> None:
+    run = last_run(t)
+    if not run or run["step"] != n:
+        raise ToolError(f"Step {n} is done only after the server ran the tests in this stage. Call ticket_run_tests.")
+    if not run["passed"]:
+        raise ToolError(f"The last test run failed (exit {run['exit']}). Go back to the Implement stage, fix the code, "
+                        "and run the tests again.")
+    lock = t.get("locked_tests")
+    if lock and run["command"] != lock.get("command"):
+        raise ToolError(f"The tests must pass with the command of the lock: {lock.get('command')!r}.")
+    root = Path(lock["root"]) if lock else git_root(t.get("project_dir") or project_dir())
+    if run["fingerprint"] != code_fingerprint(root):
+        raise ToolError("The code changed after the passing test run. Run the tests again with ticket_run_tests.")
 
 
 def check_order(t: dict, n: int, status: str) -> None:
@@ -1638,7 +1744,14 @@ def tool_ticket_lock_tests(args: dict) -> str:
         missing = [p for p, h in hashes.items() if h is None]
         if missing:
             raise ToolError(f"These files do not exist: {', '.join(missing)}")
-        t["locked_tests"] = {"step": n, "root": str(root), "files": hashes, "at": now()}
+        run = last_run(t)
+        if not run or run["step"] != n or run["passed"]:
+            raise ToolError("The new tests must fail before the lock. Run them with ticket_run_tests in this stage: "
+                            "the run must fail (an assertion, not a build error). Then lock.")
+        if run["fingerprint"] != code_fingerprint(root):
+            raise ToolError("The code changed after the last test run. Run the tests again with ticket_run_tests.")
+        t["locked_tests"] = {"step": n, "root": str(root), "files": hashes, "at": now(),
+                             "command": run["command"], "failed_run": run["at"]}
         add_log(t, f"Locked {len(rels)} test files at step {n}: {', '.join(rels)[:200]}")
     return (f"Locked {len(rels)} test files at step {n}. In the later stages the server refuses to pass a stage "
             "if one of them changed, and the hook refuses edits to them. To change a locked test, go back to "
@@ -1882,10 +1995,29 @@ TOOLS: list[dict] = [
         "fn": tool_ticket_messages,
     },
     {
+        "name": "ticket_run_tests",
+        "description": (
+            "The server runs the test command in the repository and records the result: the exit code, the "
+            "last lines of the output and the state of the code. Use it in the lock-test stage (the new tests "
+            "must fail) and in the verify-tests stage (all tests must pass). The command comes from "
+            ".claude/test-command in the repository if it exists, else from 'command' (from CLAUDE.md). After "
+            "the lock, the command of the lock is used."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ticket_id": TICKET_ID,
+                "command": {"type": "string", "description": "The test command, for example 'make test'."},
+                "timeout_seconds": {"type": "integer", "description": "1 to 3600. Default 900."},
+            },
+            "required": ["ticket_id"],
+        },
+        "fn": tool_ticket_run_tests,
+    },
+    {
         "name": "ticket_lock_tests",
         "description": (
-            "Lock the test files of this ticket (in the lock-test stage, after the failing tests are written "
-            "and committed). The server saves their git hashes. In the later stages it refuses to pass a stage "
+            "Lock the test files of this ticket (in the lock-test stage, after the failing tests are written, "
+            "committed, and failed in a ticket_run_tests run of this stage). The server saves their git hashes. In the later stages it refuses to pass a stage "
             "if a locked file changed, and the hook refuses edits to them."),
         "inputSchema": {
             "type": "object",
@@ -2169,6 +2301,11 @@ def demo(ticket_id: str = "DEMO-42") -> None:
                 note="unit-tests: test_rx_overrun")
             run("ticket_ci", status="running", fix_push=True)
             run("ticket_ci", status="passed", flaky=["hil-smoke"])
+        if stage == VERIFY_STAGE:
+            # The demo has no repository to run tests in: it shows the stage as passed.
+            with locked_ticket(ticket_id) as t:
+                t["steps"][n - 1].update(status="done", finished=now(), note="demo: 214 tests passed")
+            continue
         if step["gate"]:
             run("ticket_step", step=n, status="waiting", note="Plan is ready. Approve it in the chat.")
             send_chat_answer(ticket_id, open_question(read_ticket(ticket_id))["id"], "Approve")  # the human

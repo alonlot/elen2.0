@@ -50,9 +50,9 @@ Open the flow editor with `ticket-progress --flows`, the "Flows" button in the a
 
 | Profile | For | Stages |
 | --- | --- | --- |
-| `firmware` (default) | A feature or a change | requirements, Jira ticket, scope and risk, plan (gate), lock the test, implement, cheap checks, review loop, final checks, draft MR and CI, hardware test, hand over (gate) |
-| `bug-fix` | A bug report | reproduce, scope and risk, plan (gate), lock the test, implement, cheap checks, review loop, draft MR and CI, hardware test, hand over (gate) |
-| `high-risk` | Bootloader, linker, startup, ISR, RTOS, OTA, crypto | requirements, Jira ticket, scope and risk, grill the plan (gate), lock the test, test review (gate), implement, cheap checks, mutation check, review loop, final checks, draft MR and CI, hardware test, hand over (gate) |
+| `firmware` (default) | A feature or a change | requirements, Jira ticket, scope and risk, plan (gate), lock the test, implement, tests pass, cheap checks, review loop, final checks, draft MR and CI, hardware test, hand over (gate) |
+| `bug-fix` | A bug report | reproduce, scope and risk, plan (gate), lock the test, implement, tests pass, cheap checks, review loop, draft MR and CI, hardware test, hand over (gate) |
+| `high-risk` | Bootloader, linker, startup, ISR, RTOS, OTA, crypto | requirements, Jira ticket, scope and risk, grill the plan (gate), lock the test, test review (gate), implement, tests pass, cheap checks, mutation check, review loop, final checks, draft MR and CI, hardware test, hand over (gate) |
 | `small-change` | A small change | requirements, plan (gate), implement, cheap checks, review loop, draft MR and CI, hand over (gate) |
 
 The stages that are new in these flows:
@@ -69,6 +69,15 @@ The stages that are new in these flows:
   locked test file changed (it compares git hashes, so a change with Bash is also found),
   and the hook refuses Edit and Write on them. To change a locked test, Claude must go back
   to the lock stage, and you see it.
+- **Tests pass** (`verify-tests`, after Implement): the server runs the test command
+  itself (`ticket_run_tests`) and records the exit code, the output and a git tree hash of
+  the code. The stage is done only after a passing run, with the same command as at the
+  lock, on the code as it is now. A change to the code after the run needs a new run. The
+  lock also needs a server run, one that fails. Thus "the tests fail first, then pass" is
+  checked by the server, not taken from Claude's word.
+  The command: put it in `<repo>/.claude/test-command` (one line) and protect that file
+  with CODEOWNERS. Without the file, Claude gives the command, and the tool result tells
+  Claude that you must check it. A timeout (default 900 s) stops all test processes.
 - **Test review** (`high-risk`, gate): you approve the locked tests.
 - **Grill the plan** (`high-risk`, gate, skill `grill-the-plan`): Claude writes the exact
   design to `docs/design/<TICKET-ID>.yaml` (files, each function with its signature, types,
@@ -298,6 +307,7 @@ Remove: `./uninstall.sh`.
 | `ticket_wait_answer` | Wait again for the answer to a question or to a human gate. |
 | `ticket_messages` | All the questions, answers and messages of a ticket. |
 | `ticket_log` | One line in the activity list. |
+| `ticket_run_tests` | The server runs the test command and records the result (exit code, output, code hash). The lock needs a failing run, "Tests pass" a passing run. |
 | `ticket_lock_tests` | Lock the test files of the lock-test stage. Later stages cannot pass if one of them changed. |
 | `ticket_finish` | The ticket is handed over. Summary of what was done and what was not done. |
 | `ticket_get` | Read the saved state (or a list of all tickets). Use it to continue after a restart. |
