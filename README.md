@@ -72,7 +72,9 @@ The stages that are new in these flows:
 - **Test review** (`high-risk`, gate): you approve the locked tests.
 - **Grill the plan** (`high-risk`, gate, skill `grill-the-plan`): Claude writes the exact
   design to `docs/design/<TICKET-ID>.yaml` (files, each function with its signature, types,
-  shared state, call flow of each scenario, task or ISR context, memory, tests). Then you
+  shared state, call flow of each scenario, task or ISR context, memory, tests), and
+  `docs/design/<TICKET-ID>.md` that explains it to a reader who did not see the chat, with a
+  Mermaid diagram for each scenario and the questions and answers of the review. Then you
   question Claude with the question card until you understand the design. A question that
   finds a gap changes the design. On request, Claude checks your understanding with 3
   questions. The format: `skills/grill-the-plan/design-format.md`.

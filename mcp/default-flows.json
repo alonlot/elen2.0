@@ -118,7 +118,7 @@
    "skill": "grill-the-plan",
    "skill_path": "",
    "gate": true,
-   "instructions": "Use the grill-the-plan skill. Write the exact design to docs/design/<TICKET-ID>.yaml: the files, every function with its signature, the types, the shared state, the call flow of each scenario, the context (task or ISR), the memory and the tests. Walk the human through it, then let the human question you with ticket_ask until they select that they have no more questions. Change the design when a question finds a gap. No product code in this stage. open_questions must be empty. Then ask for the approval with status waiting."
+   "instructions": "Use the grill-the-plan skill. Write the exact design to docs/design/<TICKET-ID>.yaml: the files, every function with its signature, the types, the shared state, the call flow of each scenario, the context (task or ISR), the memory and the tests. Write docs/design/<TICKET-ID>.md that explains the design to a reader who did not see the chat, with a Mermaid diagram for each scenario. The 2 files must agree. Walk the human through it, then let the human question you with ticket_ask until they select that they have no more questions. Change the design when a question finds a gap, and add each question and answer to the explanation file. No product code in this stage. open_questions must be empty. Then ask for the approval with status waiting."
   },
   "lock-test": {
    "name": "Lock the test",

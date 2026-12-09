@@ -1,6 +1,6 @@
 ---
 name: grill-the-plan
-description: Designs a firmware change exactly (the files, every function with its signature, the types, the call flow, the context and the memory) as a YAML design file, then helps the human grill the agent until the human understands exactly what will be done. Use in the grill-the-plan stage of do-ticket, or when the user asks to grill or review a plan before code is written.
+description: Designs a firmware change exactly (the files, every function with its signature, the types, the call flow, the context and the memory) as a YAML design file and a Markdown file that explains it, then helps the human grill the agent until the human understands exactly what will be done. Use in the grill-the-plan stage of do-ticket, or when the user asks to grill or review a plan before code is written.
 ---
 # Grill the plan
 
@@ -35,9 +35,20 @@ Check the file before you show it:
 - Each value from hardware has a source.
 - Do not write "TBD". If you do not know, put it in `open_questions`.
 
-## 3. Walk the human through it
-Show it in the chat, in this order. Keep each part short. Do not paste the full YAML: give
-the path.
+## 3. Write the explanation file
+Write `docs/design/<TICKET-ID>.md` next to the YAML file. It explains the design to a person
+who did not see the chat, for example the reviewer of the merge request or a new team
+member. The template is in [design-format.md](design-format.md) ("Explanation file").
+- The YAML file is the source. The Markdown file explains it and must agree with it: the
+  same files, functions, signatures, scenarios and numbers.
+- Draw each scenario of `flow` as a Mermaid `sequenceDiagram` (GitLab shows it as a
+  diagram). Mark the ISR and task context in the diagram.
+- Short sentences. Explain each term one time. Say why, not only what.
+- Do not paste the YAML.
+
+## 4. Walk the human through it
+Tell the human the paths of the 2 files. Then show it in the chat, in this order. Keep each
+part short.
 1. The change in 3 sentences.
 2. A table of the files: path, new or changed, why.
 3. For each scenario, the call flow as an indented list:
@@ -48,7 +59,7 @@ the path.
 4. What changes for the existing code and its callers.
 5. The risks, and the open questions.
 
-## 4. The human grills you
+## 5. The human grills you
 Ask the human what they want to know with `ticket_ask` (it shows in the app and the panel;
 also write it in the chat). Give 4 to 8 choices: the questions that matter most for THIS
 design, for example:
@@ -66,30 +77,36 @@ Recommend the question about the highest risk. The human can also type their own
 For each question:
 - Answer from the code and the design, with file:line of the current code or the YAML
   section. Say "I do not know" when you do not know, then find out.
-- If the question shows a gap or a mistake, **change the design file**. Say what changed.
-  Do not defend the design: the human is here to find its problems.
+- If the question shows a gap or a mistake, **change the design file**, then the
+  explanation file. Say what changed. Do not defend the design: the human is here to find
+  its problems.
+- Add each question and its answer to "Questions from the review" in the explanation file,
+  with the design version that it changed (or "no change").
 - Then ask the next question (`ticket_ask` again).
 
 Continue until the human selects "I have no more questions".
 
-## 5. Check of understanding (when the human asks for it)
+## 6. Check of understanding (when the human asks for it)
 Ask 3 short questions about the design with `ticket_ask`, one at a time, each with 3 or 4
 choices of which one is correct. Ask about the risky parts (the ISR context, the error path,
 the shared state). Do not show which choice is correct before the answer. After each
 answer, explain the correct answer with the file and the function. A wrong answer is a sign
 that the walkthrough was not clear: explain that part again.
 
-## 6. Approval
+## 7. Approval
 1. `open_questions` must be empty. If the human decided an open question, write the decision
-   in the file.
-2. `ticket_step` with status `waiting` and a note: the summary in one sentence and the path
-   of the design file.
-3. Wait for the answer (`ticket_wait_answer`). "Request changes": change the design, show
+   in both files.
+2. Read the 2 files one more time: they must agree.
+3. `ticket_step` with status `waiting` and a note: the summary in one sentence and the paths
+   of the 2 files.
+4. Wait for the answer (`ticket_wait_answer`). "Request changes": change the design, show
    what changed, ask again.
-4. After the approval: commit the design file alone (`docs(<TICKET-ID>): design`).
+5. After the approval: set "Status: approved" in the explanation file, and commit the 2 files
+   alone (`docs(<TICKET-ID>): design`).
 
 ## After the approval
 The later stages follow the design. If the code must differ from it (a new function, a
-changed signature, another file), update the design file in the same commit and tell the
-human what changed and why. A large change (another file, a new ISR, a new shared
+changed signature, another file), update the 2 files in the same commit and tell the human
+what changed and why. Add the change to "Changes after the approval" in the explanation
+file. A large change (another file, a new ISR, a new shared
 resource) needs a new approval: call `ticket_needs_human`.
