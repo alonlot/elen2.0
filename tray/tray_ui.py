@@ -95,8 +95,9 @@ QPushButton:disabled {{ color: {faint}; }}
 QPushButton#primary {{ background: {accent}; color: {on_accent}; border: none; font-weight: 600; padding: 8px 20px; }}
 QPushButton#primary:hover {{ background: {accent_hover}; }}
 QPushButton#primary:disabled {{ background: {line}; color: {faint}; }}
-QPushButton#option {{ text-align: left; padding: 10px 14px; border-radius: 10px; background: {card}; }}
-QPushButton#option:checked {{ border: 2px solid {accent}; background: {accent_soft}; }}
+QFrame#option {{ background: {card}; border: 1px solid {line}; border-radius: 10px; }}
+QFrame#option:hover, QFrame#option:focus {{ border-color: {accent}; }}
+QFrame#option[checked="true"] {{ border: 2px solid {accent}; background: {accent_soft}; }}
 QPushButton#link {{ background: transparent; border: none; color: {accent}; padding: 2px 6px; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
 QPushButton#flat {{ background: transparent; border: 1px solid transparent; color: {muted}; padding: 4px 10px; }}
@@ -228,17 +229,20 @@ class TicketCard(QFrame):
             self.clicked.emit()
 
 
-class OptionButton(QPushButton):
-    """A choice of a question: a bold title and a muted description below it."""
+class OptionButton(QFrame):
+    """A choice of a question: a card with a bold title and a muted description. Click, Space or
+    Enter chooses it. (A QFrame: its layout gives its size, also with wrapped text.)"""
+    toggled = Signal(bool)
 
     def __init__(self, title: str, description: str, recommended: bool):
         super().__init__()
         self.setObjectName("option")
-        self.setCheckable(True)
+        self._checked = False
+        self.setProperty("checked", False)
         self.setCursor(Qt.PointingHandCursor)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.StrongFocus)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 9, 14, 9)
+        lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(2)
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -254,17 +258,29 @@ class OptionButton(QPushButton):
         for w in self.findChildren(QLabel):
             w.setAttribute(Qt.WA_TransparentForMouseEvents)
 
-    def sizeHint(self):
-        return self.layout().sizeHint()
+    def isChecked(self) -> bool:
+        return self._checked
 
-    def minimumSizeHint(self):
-        return self.layout().minimumSize()
+    def setChecked(self, on: bool) -> None:
+        if on == self._checked:
+            return
+        self._checked = on
+        self.setProperty("checked", on)
+        repolish(self)
+        self.toggled.emit(on)
 
-    def hasHeightForWidth(self):
-        return True
+    def click(self) -> None:
+        self.setChecked(not self._checked)
 
-    def heightForWidth(self, w):
-        return self.layout().totalHeightForWidth(w)
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.click()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            self.click()
+        else:
+            super().keyPressEvent(e)
 
 
 class StageTimeline(QWidget):

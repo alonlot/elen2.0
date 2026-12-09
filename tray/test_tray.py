@@ -150,11 +150,15 @@ class QtAppTest(Env):
             self.assertTrue(self.wait_for(lambda: app.window.detail_data is not None))
             page = app.window.scroll.widget()
             from PySide6.QtWidgets import QPlainTextEdit, QPushButton
-            options = {b.property("label"): b for b in page.findChildren(QPushButton, "option")}
+            import tray_ui
+            options = {b.property("label"): b for b in page.findChildren(tray_ui.OptionButton)}
             self.assertEqual(set(options), {"UART1", "UART2"})
             options["UART1"].click()
             options["UART2"].click()  # one choice only: UART1 is not chosen now
             self.assertFalse(options["UART1"].isChecked())
+            for b in options.values():  # each choice must be visible (a Windows run showed them with no height)
+                self.assertGreater(b.height(), 20, b.property("label"))
+                self.assertTrue(b.isVisible())
             page.findChild(QPlainTextEdit, "answer-q1").setPlainText("the fast one")
             if os.environ.get("TRAY_SCREENSHOT"):
                 app.window.grab().save(os.environ["TRAY_SCREENSHOT"])
