@@ -30,8 +30,8 @@ Run as an MCP server:       python3 ticket_progress_mcp.py
 Write a demo ticket:        python3 ticket_progress_mcp.py demo
 List the flows (JSON):      python3 ticket_progress_mcp.py list
 Check the flow files:       python3 ticket_progress_mcp.py check    (exit code 1 = problems)
-Web UI service (127.0.0.1):  python3 ticket_progress_mcp.py web [--port 47120]
-The token of the web UI:     python3 ticket_progress_mcp.py token
+API for the tray app:        python3 ticket_progress_mcp.py api [--port 47120]   (127.0.0.1 only)
+The token of the API:        python3 ticket_progress_mcp.py token
 The hook command:            python3 ticket_progress_mcp.py hook-command
 On Windows use "py -3" in place of "python3". The state is in %LOCALAPPDATA%/ticket-progress/state,
 the flows in %APPDATA%/ticket-progress/flows. The test command runs in Git Bash.
@@ -1629,10 +1629,50 @@ def is_wsl_bash(path: Path) -> bool:
     return os.path.normcase(str(path.resolve())).startswith(os.path.normcase(str(Path(windir))))
 
 
-def kill_tree(proc: subprocess.Popen) -> None:
+class WindowsJob:
+    """A Windows Job Object. The children of a process in the job are in the job too, also the
+    processes of Git Bash that taskkill /T does not find. Closing the job stops all of them."""
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.k32.CreateJobObjectW.restype = wintypes.HANDLE
+        self.k32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        self.k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        self.k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        self.k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self.handle = self.k32.CreateJobObjectW(None, None)
+
+    def add(self, proc: subprocess.Popen) -> bool:
+        return bool(self.handle) and bool(self.k32.AssignProcessToJobObject(self.handle, int(proc._handle)))
+
+    def stop_all(self) -> None:
+        if self.handle:
+            self.k32.TerminateJobObject(self.handle, 1)
+
+    def close(self) -> None:
+        if self.handle:
+            self.k32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def start_job(proc: subprocess.Popen) -> WindowsJob | None:
+    if not IS_WINDOWS:
+        return None
+    try:
+        job = WindowsJob()
+        return job if job.add(proc) else None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def kill_tree(proc: subprocess.Popen, job: WindowsJob | None = None) -> None:
     """Stop the process and all its children."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         if IS_WINDOWS:
+            if job:
+                job.stop_all()
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -1672,14 +1712,22 @@ def tool_ticket_run_tests(args: dict) -> str:
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **group)
     except OSError as e:
         raise ToolError(f"Cannot run the test command: {e}") from None
+    job = start_job(proc)
     try:
         out, _ = proc.communicate(timeout=timeout)
         code = proc.returncode
     except subprocess.TimeoutExpired:
-        kill_tree(proc)
-        out, _ = proc.communicate()
+        kill_tree(proc, job)
+        try:
+            out, _ = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # a process outside the job still has the output pipe
+            proc.kill()
+            out = b""
         code = -1
         out += f"\nTIMEOUT after {timeout} s: the test processes were stopped.".encode()
+    finally:
+        if job:
+            job.close()
     output = out.decode(errors="replace")
     run = {"at": now(), "step": n, "command": command, "source": "repo" if fixed else "agent",
            "exit": code, "passed": code == 0, "seconds": round(time.monotonic() - started, 1),
@@ -2658,25 +2706,24 @@ def add_defaults() -> str:
 
 
 # ----------------------------------------------------------------------------
-# Web service: the ticket state for the web UI and the Windows tray
+# API service: the ticket state for the Ticket Progress tray app (Windows and Linux)
 # ----------------------------------------------------------------------------
-# "ticket_progress_mcp.py web" listens on 127.0.0.1 only. Each /api request needs the token of
-# "ticket_progress_mcp.py token". A tray on another PC reaches it through an SSH tunnel.
+# "ticket_progress_mcp.py api" listens on 127.0.0.1 only. It is a JSON API, not a web page. Each
+# request needs the token of "ticket_progress_mcp.py token". The tray app on another PC reaches it
+# through an SSH tunnel that the app opens.
 
-WEB_PORT_DEFAULT = 47120
-WEB_MAX_BODY = 64 * 1024
+API_PORT_DEFAULT = 47120
+API_MAX_BODY = 64 * 1024
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "[::1]", "::1"}
-# The origins of the Tauri tray window (Windows: http(s)://tauri.localhost, others: tauri://localhost).
-TRAY_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}
 
 
-def web_token_path() -> Path:
-    return state_dir() / ".web-token"
+def api_token_path() -> Path:
+    return state_dir() / ".api-token"
 
 
-def web_token() -> str:
-    """The token of the web service. Made at the first call; only this user can read the file."""
-    path = web_token_path()
+def api_token() -> str:
+    """The token of the API service. Made at the first call; only this user can read the file."""
+    path = api_token_path()
     with contextlib.suppress(OSError):
         token = path.read_text(encoding="utf-8").strip()
         if len(token) >= 32:
@@ -2684,7 +2731,7 @@ def web_token() -> str:
     import secrets
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = secrets.token_urlsafe(32)
-    fd, tmp = tempfile.mkstemp(prefix=".web-token.", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".api-token.", dir=path.parent)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(token + "\n")
     with contextlib.suppress(OSError):
@@ -2693,12 +2740,12 @@ def web_token() -> str:
     return path.read_text(encoding="utf-8").strip()  # another process can win the race: use its token
 
 
-def web_port() -> int:
+def api_port() -> int:
     try:
-        port = int(os.environ.get("TICKET_PROGRESS_PORT") or WEB_PORT_DEFAULT)
+        port = int(os.environ.get("TICKET_PROGRESS_PORT") or API_PORT_DEFAULT)
     except ValueError:
-        port = WEB_PORT_DEFAULT
-    return port if 0 <= port < 65536 else WEB_PORT_DEFAULT
+        port = API_PORT_DEFAULT
+    return port if 0 <= port < 65536 else API_PORT_DEFAULT
 
 
 def ticket_files() -> list[Path]:
@@ -2724,7 +2771,7 @@ def ticket_summary(t: dict) -> dict:
     }
 
 
-def web_tickets() -> list[dict]:
+def api_tickets() -> list[dict]:
     out = []
     for path in ticket_files():
         with contextlib.suppress(OSError, ValueError):
@@ -2735,8 +2782,8 @@ def web_tickets() -> list[dict]:
     return out
 
 
-def web_state_mark() -> tuple:
-    """Changes when a ticket file or an inbox changes (the web service polls it for the events)."""
+def api_state_mark() -> tuple:
+    """Changes when a ticket file or an inbox changes (the API service polls it for the events)."""
     mark = []
     try:
         for p in state_dir().iterdir():
@@ -2749,7 +2796,7 @@ def web_state_mark() -> tuple:
     return tuple(sorted(mark))
 
 
-def web_answer(ticket_id: str, body: dict) -> dict:
+def api_answer(ticket_id: str, body: dict) -> dict:
     """The human answers the open question (or the gate) of a ticket."""
     t = read_ticket(ticket_id)
     if t is None:
@@ -2772,7 +2819,7 @@ def web_answer(ticket_id: str, body: dict) -> dict:
     return {"ok": True}
 
 
-def web_message(ticket_id: str, body: dict) -> dict:
+def api_message(ticket_id: str, body: dict) -> dict:
     if read_ticket(ticket_id) is None:
         raise ToolError(f"No ticket {ticket_id}.")
     text = body.get("text") if isinstance(body.get("text"), str) else ""
@@ -2783,18 +2830,14 @@ def web_message(ticket_id: str, body: dict) -> dict:
     return {"ok": True}
 
 
-def web_ui_path() -> Path:
-    return Path(__file__).resolve().parent / "web" / "index.html"
-
-
-def make_web_server(port: int | None = None):
+def make_api_server(port: int | None = None):
     """The HTTP server (not started). Port 0 = a free port (for the tests)."""
     import hmac
     import socket
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import urlsplit
 
-    token = web_token()
+    token = api_token()
     host_name = socket.gethostname()
 
     def loopback(netloc: str) -> bool:
@@ -2808,15 +2851,9 @@ def make_web_server(port: int | None = None):
         def log_message(self, fmt, *a):  # quiet: no log of each request
             pass
 
-        def origin_ok(self) -> str | None:
-            """The allowed Origin, "" for no Origin header, None for a refused one."""
-            origin = self.headers.get("Origin")
-            if not origin:
-                return ""
-            if origin in TRAY_ORIGINS:
-                return origin
-            parts = urlsplit(origin)
-            return origin if parts.scheme == "http" and loopback(parts.netloc) else None
+        def origin_ok(self) -> bool:
+            """The app sends no Origin header. A browser page of any site does: refuse it."""
+            return not self.headers.get("Origin")
 
         def send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
             self.send_response(code)
@@ -2824,10 +2861,6 @@ def make_web_server(port: int | None = None):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            origin = self.origin_ok()
-            if origin:
-                self.send_header("Access-Control-Allow-Origin", origin)
-                self.send_header("Vary", "Origin")
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -2839,49 +2872,33 @@ def make_web_server(port: int | None = None):
 
         def refuse(self) -> bool:
             """DNS rebinding: a page of another site that points its name to 127.0.0.1 sends its own Host.
-            CSRF: a page of another site sends its Origin. Both are refused. /api also needs the token."""
+            CSRF: a browser page sends an Origin. Both are refused. Each request also needs the token."""
             if not loopback(self.headers.get("Host", "")):
                 self.json(403, {"error": "Host not allowed"})
                 return True
-            if self.origin_ok() is None:
+            if not self.origin_ok():
                 self.json(403, {"error": "Origin not allowed"})
                 return True
-            if self.path.startswith("/api/"):
-                auth = self.headers.get("Authorization", "")
-                if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
-                    self.json(401, {"error": "Missing or wrong token"})
-                    return True
+            auth = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+                self.json(401, {"error": "Missing or wrong token"})
+                return True
             return False
 
-        def do_OPTIONS(self):
-            origin = self.origin_ok()
-            if not origin or not loopback(self.headers.get("Host", "")):
-                self.send(403, b"", "text/plain")
-                return
-            self.send(204, b"", "text/plain", {"Access-Control-Allow-Methods": "GET, POST",
-                                               "Access-Control-Allow-Headers": "Authorization, Content-Type",
-                                               "Access-Control-Max-Age": "600"})
+        def do_OPTIONS(self):  # no CORS: browsers cannot use this API
+            self.send(403, b"", "text/plain")
 
         def do_GET(self):
             if self.refuse():
                 return
             path = urlsplit(self.path).path
-            if path in ("/", "/index.html"):
-                try:
-                    body = web_ui_path().read_bytes()
-                except OSError:
-                    self.send(404, b"The web UI file is missing (web/index.html).", "text/plain")
-                    return
-                self.send(200, body, "text/html; charset=utf-8", {
-                    "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-                    "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
-                    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-                    "Referrer-Policy": "no-referrer"})
+            if not path.startswith("/api/"):
+                self.json(404, {"error": "Not found. This is a JSON API for the Ticket Progress app."})
                 return
             if path == "/api/info":
                 self.json(200, {"host": host_name, "version": SERVER_VERSION, "os": "windows" if IS_WINDOWS else sys.platform})
             elif path == "/api/tickets":
-                self.json(200, {"host": host_name, "tickets": web_tickets()})
+                self.json(200, {"host": host_name, "tickets": api_tickets()})
             elif path.startswith("/api/tickets/"):
                 tid = path[len("/api/tickets/"):]
                 t = read_ticket(tid) if TICKET_ID_RE.match(tid) else None
@@ -2899,15 +2916,12 @@ def make_web_server(port: int | None = None):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
-            origin = self.origin_ok()
-            if origin:
-                self.send_header("Access-Control-Allow-Origin", origin)
             self.end_headers()
             self.close_connection = True
             mark, quiet = None, 0.0
             try:
                 while not self.server.stopping:
-                    new = web_state_mark()
+                    new = api_state_mark()
                     if new != mark:
                         mark = new
                         self.wfile.write(b"event: changed\ndata: {}\n\n")
@@ -2937,7 +2951,7 @@ def make_web_server(port: int | None = None):
                 size = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 size = -1
-            if not 0 < size <= WEB_MAX_BODY:
+            if not 0 < size <= API_MAX_BODY:
                 self.json(413, {"error": "Body size"})
                 return
             try:
@@ -2948,7 +2962,7 @@ def make_web_server(port: int | None = None):
                 self.json(400, {"error": "Not a JSON object"})
                 return
             try:
-                fn = web_answer if parts[3] == "answer" else web_message
+                fn = api_answer if parts[3] == "answer" else api_message
                 self.json(200, fn(parts[2], body))
             except ToolError as e:
                 self.json(409, {"error": str(e)})
@@ -2959,11 +2973,11 @@ def make_web_server(port: int | None = None):
         allow_reuse_address = not IS_WINDOWS  # on Windows this lets two servers use one port
         stopping = False
 
-    return Server(("127.0.0.1", WEB_PORT_DEFAULT if port is None else port), Handler)
+    return Server(("127.0.0.1", API_PORT_DEFAULT if port is None else port), Handler)
 
 
-def cmd_web(argv: list[str]) -> int:
-    port = web_port()
+def cmd_api(argv: list[str]) -> int:
+    port = api_port()
     if "--port" in argv:
         try:
             port = int(argv[argv.index("--port") + 1])
@@ -2971,13 +2985,12 @@ def cmd_web(argv: list[str]) -> int:
             print("--port needs a number", file=sys.stderr)
             return 2
     try:
-        server = make_web_server(port)
+        server = make_api_server(port)
     except OSError as e:
-        print(f"Cannot listen on 127.0.0.1:{port}: {e}. Is the web service running already? "
+        print(f"Cannot listen on 127.0.0.1:{port}: {e}. Is the API service running already? "
               "Set another port with --port or TICKET_PROGRESS_PORT.", file=sys.stderr)
         return 1
-    print(f"Ticket Progress web: http://127.0.0.1:{server.server_address[1]}/#token=<the token of "
-          f"'{Path(__file__).name} token'>", flush=True)
+    print(f"Ticket Progress API on 127.0.0.1:{server.server_address[1]} (for the tray app)", flush=True)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
@@ -3007,10 +3020,10 @@ def main(argv: list[str]) -> int:
         path = Path(argv[2]).expanduser() if len(argv) > 2 else claude_settings_path()
         print(set_hooks(path, argv[1] == "install-hook"))
         return 0
-    if len(argv) > 1 and argv[1] == "web":
-        return cmd_web(argv[2:])
+    if len(argv) > 1 and argv[1] == "api":
+        return cmd_api(argv[2:])
     if len(argv) > 1 and argv[1] == "token":
-        print(web_token())
+        print(api_token())
         return 0
     if len(argv) > 1 and argv[1] == "hook-command":
         print(hook_command())

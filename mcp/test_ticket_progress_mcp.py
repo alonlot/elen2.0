@@ -62,7 +62,7 @@ class Base(unittest.TestCase):
             time.sleep(delay)
             box = self.dir / ".T-1.inbox"
             box.mkdir(exist_ok=True)
-            (box / f"{time.time_ns()}-x.json").write_text(json.dumps(item))
+            (box / f"{time.time_ns()}-{os.urandom(4).hex()}.json").write_text(json.dumps(item))
         if delay:
             threading.Thread(target=write, daemon=True).start()
         else:
@@ -347,6 +347,7 @@ class T3LinkTest(Base):
         _, is_error = self.call("ticket_start", t3_thread_id="bad\nid")
         self.assertTrue(is_error)
 
+    @unittest.skipIf(tp.IS_WINDOWS, "reads /proc: Linux only (on Windows the variable comes to the server itself)")
     def test_thread_from_parent_process(self):
         # The server itself does not have the variable, its parent shell has it.
         self.make_t3()
@@ -840,7 +841,8 @@ class HookTest(Base):
         pre = data["hooks"]["PreToolUse"]
         self.assertEqual(pre[0], mine)
         self.assertEqual(len(pre), 2)
-        self.assertTrue(pre[1]["hooks"][0]["command"].endswith("ticket_progress_mcp.py hook"))
+        self.assertTrue(tp.is_our_hook(pre[1]["hooks"][0]["command"]))
+        self.assertEqual(pre[1]["hooks"][0]["command"], tp.hook_command())
         self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
         self.assertTrue((path.parent / "settings.json.before-ticket-progress").exists())
         tp.set_hooks(path, False)
@@ -1062,14 +1064,14 @@ class PlatformTest(Base):
         self.assertFalse(marker.exists(), "a child of the test command still runs after the timeout")
 
 
-class WebTest(Base):
+class ApiTest(Base):
     def setUp(self):
         super().setUp()
-        self.server = tp.make_web_server(0)
+        self.server = tp.make_api_server(0)
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         self.thread.start()
-        self.token = tp.web_token()
+        self.token = tp.api_token()
         self.ok("ticket_start")
 
     def tearDown(self):
@@ -1098,9 +1100,9 @@ class WebTest(Base):
 
     def test_token_file(self):
         self.assertGreaterEqual(len(self.token), 32)
-        self.assertEqual(tp.web_token(), self.token)
+        self.assertEqual(tp.api_token(), self.token)
         if not tp.IS_WINDOWS:
-            self.assertEqual(tp.web_token_path().stat().st_mode & 0o777, 0o600)
+            self.assertEqual(tp.api_token_path().stat().st_mode & 0o777, 0o600)
 
     def test_api_needs_the_token(self):
         self.assertEqual(self.req("/api/tickets", token=False)[0], 401)
@@ -1109,26 +1111,23 @@ class WebTest(Base):
         self.assertEqual(code, 200)
         self.assertEqual([t["id"] for t in data["tickets"]], ["T-1"])
 
-    def test_page_needs_no_token_and_has_a_csp(self):
-        code, body, headers = self.req("/", token=False)
-        self.assertEqual(code, 200)
-        self.assertIn(b"Ticket Progress", body)
-        self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
+    def test_no_web_page(self):
+        self.assertEqual(self.req("/", token=False)[0], 401)
+        self.assertEqual(self.req("/")[0], 404)
 
-    def test_refuses_other_hosts_and_origins(self):
+    def test_refuses_other_hosts_and_browser_pages(self):
         # DNS rebinding: the browser sends the name of the other site as Host.
         self.assertEqual(self.req("/api/tickets", headers={"Host": "evil.example:80"})[0], 403)
-        self.assertEqual(self.req("/", token=False, headers={"Host": "evil.example"})[0], 403)
+        # A browser page of any site sends an Origin. The app sends none.
         self.assertEqual(self.req("/api/tickets", headers={"Origin": "https://evil.example"})[0], 403)
-        code, _, headers = self.req("/api/tickets", headers={"Origin": "http://tauri.localhost"})
+        self.assertEqual(self.req("/api/tickets", headers={"Origin": "http://127.0.0.1:47120"})[0], 403)
+        code, _, headers = self.req("/api/tickets")
         self.assertEqual(code, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], "http://tauri.localhost")
+        self.assertIsNone(headers.get("Access-Control-Allow-Origin"))
         # Through an SSH tunnel the port is a different one: the name is what counts.
         self.assertEqual(self.req("/api/tickets", headers={"Host": "localhost:51234"})[0], 200)
         self.assertEqual(self.req("/api/tickets", method="OPTIONS", token=False,
                                   headers={"Origin": "https://evil.example"})[0], 403)
-        self.assertEqual(self.req("/api/tickets", method="OPTIONS", token=False,
-                                  headers={"Origin": "tauri://localhost"})[0], 204)
 
     def test_answer_goes_to_the_inbox(self):
         self.ok("ticket_step", step=1, status="active")
@@ -1155,7 +1154,7 @@ class WebTest(Base):
 
     def test_body_rules(self):
         self.assertEqual(self.req("/api/tickets/T-1/message", body=None, method="POST")[0], 415)
-        big = {"text": "x" * (tp.WEB_MAX_BODY + 10)}
+        big = {"text": "x" * (tp.API_MAX_BODY + 10)}
         self.assertEqual(self.req("/api/tickets/T-1/message", big)[0], 413)
 
     def test_events_tell_about_a_change(self):

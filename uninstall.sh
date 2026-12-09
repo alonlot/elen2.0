@@ -5,6 +5,11 @@
 # Skills from the marketplace stay in ~/.claude/skills. Delete them by hand if you want.
 set -uo pipefail
 UUID="ticket-progress@alonlot.github.io"
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user disable --now ticket-progress-api.service 2>/dev/null
+  rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ticket-progress-api.service"
+  systemctl --user daemon-reload 2>/dev/null
+fi
 gnome-extensions disable "$UUID" 2>/dev/null || true
 command -v claude >/dev/null 2>&1 && claude mcp remove --scope user ticket-progress 2>/dev/null
 [[ -f "$HOME/.local/share/ticket-progress/ticket_progress_mcp.py" ]] &&

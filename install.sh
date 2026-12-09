@@ -11,11 +11,24 @@ APP_ID="io.github.alonlot.TicketProgress"
 APP_DIR="$MCP_DIR/app"
 
 # --no-hook: do not add the gate hook to ~/.claude/settings.json
-HOOK=1
-[[ "${1:-}" == "--no-hook" ]] && HOOK=0
+# --server-only: only the MCP server, the hook and the API service (for a Linux PC that you
+#   use over SSH from Windows, with T3 Code or Orca; no GNOME needed)
+# --no-api: do not add the API service for the tray app (systemd user unit)
+HOOK=1 SERVER_ONLY=0 API=1
+for arg in "$@"; do
+  case "$arg" in
+    --no-hook) HOOK=0 ;;
+    --server-only) SERVER_ONLY=1 ;;
+    --no-api) API=0 ;;
+    *) echo "Unknown option: $arg (use --no-hook, --server-only, --no-api)" >&2; exit 2 ;;
+  esac
+done
 
 say() { printf '\033[96m▸ %s\033[0m\n' "$*"; }
 
+command -v python3 >/dev/null 2>&1 || { echo "python3 is needed (3.11 or later)" >&2; exit 1; }
+
+if ((!SERVER_ONLY)); then
 # The app needs GJS with GTK 4 and libadwaita (installed by default on Ubuntu 24.04 GNOME).
 MISSING=()
 for pkg in gjs gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-soup-3.0; do
@@ -44,6 +57,7 @@ sed "s|@BIN@|$HOME/.local/bin/ticket-progress|g" "$REPO/app/data/$APP_ID.desktop
 cp "$REPO/app/data/$APP_ID.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/"
 gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true
+fi  # not --server-only
 
 say "MCP server in $MCP"
 mkdir -p "$MCP_DIR"
@@ -67,6 +81,40 @@ if ((HOOK)); then
   python3 "$MCP" install-hook
 else
   say "No gate hook (--no-hook). Add it later with: python3 $MCP install-hook"
+fi
+
+if ((API)) && command -v systemctl >/dev/null 2>&1; then
+  UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  say "API service for the tray app (127.0.0.1:${TICKET_PROGRESS_PORT:-47120}) as systemd user unit ticket-progress-api"
+  mkdir -p "$UNIT_DIR"
+  cat > "$UNIT_DIR/ticket-progress-api.service" <<UNIT
+[Unit]
+Description=Ticket Progress API for the tray app (127.0.0.1 only; the Windows app connects through SSH)
+
+[Service]
+ExecStart=/usr/bin/env python3 $MCP api --port ${TICKET_PROGRESS_PORT:-47120}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload 2>/dev/null &&
+    systemctl --user enable --now ticket-progress-api.service 2>/dev/null &&
+    systemctl --user restart ticket-progress-api.service 2>/dev/null ||
+    say "Could not start the user service now. Start it later: systemctl --user enable --now ticket-progress-api"
+fi
+
+if ((SERVER_ONLY)); then
+  cat <<MSG
+
+Ticket Progress server is installed (server only).
+ - MCP server and hook: $MCP
+ - API service for the tray app: 127.0.0.1:${TICKET_PROGRESS_PORT:-47120}  (token: python3 $MCP token)
+ - In the Ticket Progress app on Windows, add this PC as an SSH host (see README.md, "Windows, SSH and Orca").
+ - To keep the API service running when you are not logged in: sudo loginctl enable-linger "$(id -un)"
+MSG
+  exit 0
 fi
 
 gnome-extensions enable "$UUID" 2>/dev/null || true
@@ -100,4 +148,6 @@ Next steps:
     python3 $MCP install-hook <your repo>/.claude/settings.json
  6. To stop the permission prompt for each tool call, add this rule to the
     "permissions.allow" list in .claude/settings.json:  "mcp__ticket-progress"
+ 7. The tray app (Windows and Linux) reads the tickets from the API service on
+    127.0.0.1:${TICKET_PROGRESS_PORT:-47120}. See README.md, "Windows, SSH and Orca".
 MSG
