@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Git identity for the test repositories
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+      - name: Unit tests
+        run: python -m unittest discover -s mcp -v
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          export TICKET_PROGRESS_DIR="$RUNNER_TEMP/state" TICKET_PROGRESS_FLOWS_DIR="$RUNNER_TEMP/flows"
+          python mcp/ticket_progress_mcp.py demo > /dev/null
+          python mcp/ticket_progress_mcp.py check
+          python mcp/ticket_progress_mcp.py hook-command
+          test "$(python mcp/ticket_progress_mcp.py token | wc -c)" -gt 32

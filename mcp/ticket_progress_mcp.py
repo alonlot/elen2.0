@@ -30,16 +30,21 @@ Run as an MCP server:       python3 ticket_progress_mcp.py
 Write a demo ticket:        python3 ticket_progress_mcp.py demo
 List the flows (JSON):      python3 ticket_progress_mcp.py list
 Check the flow files:       python3 ticket_progress_mcp.py check    (exit code 1 = problems)
+Web UI service (127.0.0.1):  python3 ticket_progress_mcp.py web [--port 47120]
+The token of the web UI:     python3 ticket_progress_mcp.py token
+The hook command:            python3 ticket_progress_mcp.py hook-command
+On Windows use "py -3" in place of "python3". The state is in %LOCALAPPDATA%/ticket-progress/state,
+the flows in %APPDATA%/ticket-progress/flows. The test command runs in Git Bash.
 """
 
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -47,6 +52,12 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+IS_WINDOWS = os.name == "nt"
+if IS_WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 
 SERVER_NAME = "ticket-progress"
 SERVER_VERSION = "1.1.0"
@@ -98,8 +109,46 @@ def state_dir() -> Path:
     custom = os.environ.get("TICKET_PROGRESS_DIR")
     if custom:
         return Path(custom).expanduser()
+    if IS_WINDOWS:
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "ticket-progress" / "state"
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
     return Path(base) / "ticket-progress"
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path):
+    """An exclusive lock on a lock file: fcntl.flock on Linux, msvcrt.locking on Windows."""
+    with open(lock_path, "a+") as lock:
+        if not IS_WINDOWS:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+            return
+        lock.seek(0)
+        while True:
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            with contextlib.suppress(OSError):
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def replace_file(src: str | Path, dst: str | Path) -> None:
+    """os.replace. On Windows a reader that has the file open makes it fail for a short time: try again."""
+    for attempt in range(50):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or attempt == 49:
+                raise
+            time.sleep(0.02)
 
 
 def ticket_path(ticket_id: str) -> Path:
@@ -163,7 +212,7 @@ def write_atomic(path: Path, data: dict) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
             f.write("\n")
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
@@ -178,8 +227,7 @@ def locked_ticket(ticket_id: str, create: bool = False, profile: tuple | None = 
     path = ticket_path(ticket_id)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = path.parent / f".{ticket_id}.lock"
-    with open(lock_path, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with file_lock(lock_path):
         ticket = read_ticket(ticket_id)
         if ticket is None:
             if not create:
@@ -209,6 +257,9 @@ def save(path: Path, ticket: dict) -> None:
 # instructions, and "gate" (a human must approve). The app edits the profiles.
 
 def config_dir() -> Path:
+    if IS_WINDOWS:
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base) / "ticket-progress"
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "ticket-progress"
 
@@ -548,7 +599,7 @@ def write_text_atomic(path: Path, text: str) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
@@ -1544,6 +1595,49 @@ def repo_test_command(root: Path) -> str:
     return next((x.strip() for x in lines if x.strip() and not x.strip().startswith("#")), "")
 
 
+def find_bash() -> str:
+    """The bash that runs the test command. On Windows: bash.exe of Git for Windows, never
+    C:\\Windows\\System32\\bash.exe (that one starts WSL, a different system)."""
+    custom = os.environ.get("TICKET_PROGRESS_BASH") or os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if custom:
+        if not Path(custom).is_file():
+            raise ToolError(f"The bash in TICKET_PROGRESS_BASH / CLAUDE_CODE_GIT_BASH_PATH does not exist: {custom}")
+        return custom
+    if not IS_WINDOWS:
+        return "bash"
+    candidates = []
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        r = subprocess.run(["git", "--exec-path"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            # <git>/mingw64/libexec/git-core -> <git>/bin/bash.exe
+            candidates.append(Path(r.stdout.strip()).parents[2] / "bin" / "bash.exe")
+    git = shutil.which("git")
+    if git:
+        candidates.append(Path(git).resolve().parent.parent / "bin" / "bash.exe")
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            candidates += [Path(base) / "Git" / "bin" / "bash.exe", Path(base) / "Programs" / "Git" / "bin" / "bash.exe"]
+    for c in candidates:
+        if c.is_file() and not is_wsl_bash(c):
+            return str(c)
+    raise ToolError("Git Bash was not found. Install Git for Windows, or set TICKET_PROGRESS_BASH to its bash.exe "
+                    "(for example C:\\Program Files\\Git\\bin\\bash.exe).")
+
+
+def is_wsl_bash(path: Path) -> bool:
+    windir = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    return os.path.normcase(str(path.resolve())).startswith(os.path.normcase(str(Path(windir))))
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop the process and all its children."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if IS_WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
 def last_run(t: dict) -> dict | None:
     runs = t.get("test_runs") or []
     return runs[-1] if runs else None
@@ -1568,19 +1662,21 @@ def tool_ticket_run_tests(args: dict) -> str:
     if wanted and wanted != command:
         source = ".claude/test-command" if fixed else "the lock of the tests"
         raise ToolError(f"The test command is {command!r} (from {source}). Do not give another command.")
+    bash = find_bash()
     started = time.monotonic()
     try:
         # A new process group: on a timeout, stop the test processes too, not only bash.
-        proc = subprocess.Popen(["bash", "-c", command], cwd=root, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if IS_WINDOWS
+                 else {"start_new_session": True})
+        proc = subprocess.Popen([bash, "-c", command], cwd=root, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **group)
     except OSError as e:
         raise ToolError(f"Cannot run the test command: {e}") from None
     try:
         out, _ = proc.communicate(timeout=timeout)
         code = proc.returncode
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        kill_tree(proc)
         out, _ = proc.communicate()
         code = -1
         out += f"\nTIMEOUT after {timeout} s: the test processes were stopped.".encode()
@@ -2355,7 +2451,7 @@ def remember_session(session_id: str, ticket_id: str) -> None:
         return
     tmp = folder / f".{session_id}.tmp"
     tmp.write_text(ticket_id, encoding="utf-8")
-    os.replace(tmp, path)
+    replace_file(tmp, path)
     old = time.time() - SESSION_DAYS * 86400
     for f in folder.iterdir():
         with contextlib.suppress(OSError):
@@ -2363,15 +2459,18 @@ def remember_session(session_id: str, ticket_id: str) -> None:
                 f.unlink()
 
 
-def send_chat_answer(ticket_id: str, qid: str, text: str) -> None:
-    """Same file as the app writes (app/src/inbox.js)."""
+def write_inbox(ticket_id: str, item: dict) -> None:
+    """Same file as the app writes (app/src/inbox.js). The agent reads it into the ticket."""
     folder = inbox_dir(ticket_id)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = f"{int(time.time() * 1000)}-{os.urandom(4).hex()}.json"
     tmp = folder / f".{name}.tmp"
-    tmp.write_text(json.dumps({"kind": "answer", "question": qid, "choices": [], "text": text[:4000],
-                               "via": "chat", "at": now()}), encoding="utf-8")
-    os.replace(tmp, folder / name)
+    tmp.write_text(json.dumps({**item, "at": now()}), encoding="utf-8")
+    replace_file(tmp, folder / name)
+
+
+def send_chat_answer(ticket_id: str, qid: str, text: str) -> None:
+    write_inbox(ticket_id, {"kind": "answer", "question": qid, "choices": [], "text": text[:4000], "via": "chat"})
 
 
 FILE_EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path",
@@ -2442,10 +2541,33 @@ def hook_decision(data: dict) -> str:
 
 HOOK_EVENTS = ("PreToolUse", "UserPromptSubmit")
 HOOK_MARK = "ticket_progress_mcp.py hook"
+HOOK_MARK_RE = re.compile(r"ticket_progress_mcp\.py[\"']? hook\b")
 
 
 def claude_settings_path() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+
+
+def python_command() -> str:
+    """The command that starts this script's Python. Windows has no python3 by default: use the
+    full path of the Python that runs now, with forward slashes and double quotes (these work in
+    Git Bash, cmd and PowerShell)."""
+    if IS_WINDOWS:
+        return f'"{Path(sys.executable).as_posix()}"'
+    return "python3"
+
+
+def script_arg() -> str:
+    script = Path(__file__).resolve()
+    return f'"{script.as_posix()}"' if IS_WINDOWS else shlex.quote(str(script))
+
+
+def hook_command() -> str:
+    return f"{python_command()} {script_arg()} hook"
+
+
+def is_our_hook(command: str) -> bool:
+    return bool(HOOK_MARK_RE.search(command))
 
 
 def set_hooks(settings_path: Path, install: bool) -> str:
@@ -2463,10 +2585,9 @@ def set_hooks(settings_path: Path, install: bool) -> str:
     for event in HOOK_EVENTS:
         groups = hooks.get(event) if isinstance(hooks.get(event), list) else []
         groups = [g for g in groups if not (isinstance(g, dict) and any(
-            HOOK_MARK in str(h.get("command", "")) for h in g.get("hooks", []) if isinstance(h, dict)))]
+            is_our_hook(str(h.get("command", ""))) for h in g.get("hooks", []) if isinstance(h, dict)))]
         if install:
-            entry = {"type": "command", "timeout": 10,
-                     "command": f"python3 {shlex.quote(str(Path(__file__).resolve()))} hook"}
+            entry = {"type": "command", "timeout": 10, "command": hook_command()}
             groups.append({"matcher": "*", "hooks": [entry]} if event == "PreToolUse" else {"hooks": [entry]})
         if groups:
             hooks[event] = groups
@@ -2483,7 +2604,7 @@ def set_hooks(settings_path: Path, install: bool) -> str:
             backup.write_bytes(settings_path.read_bytes())
     tmp = settings_path.with_name(f".{settings_path.name}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, settings_path)
+    replace_file(tmp, settings_path)
     return f"{'Added' if install else 'Removed'} the ticket-progress hook {'in' if install else 'from'} {settings_path}"
 
 
@@ -2536,7 +2657,346 @@ def add_defaults() -> str:
     return "\n".join(lines)
 
 
+# ----------------------------------------------------------------------------
+# Web service: the ticket state for the web UI and the Windows tray
+# ----------------------------------------------------------------------------
+# "ticket_progress_mcp.py web" listens on 127.0.0.1 only. Each /api request needs the token of
+# "ticket_progress_mcp.py token". A tray on another PC reaches it through an SSH tunnel.
+
+WEB_PORT_DEFAULT = 47120
+WEB_MAX_BODY = 64 * 1024
+LOOPBACK_NAMES = {"127.0.0.1", "localhost", "[::1]", "::1"}
+# The origins of the Tauri tray window (Windows: http(s)://tauri.localhost, others: tauri://localhost).
+TRAY_ORIGINS = {"tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"}
+
+
+def web_token_path() -> Path:
+    return state_dir() / ".web-token"
+
+
+def web_token() -> str:
+    """The token of the web service. Made at the first call; only this user can read the file."""
+    path = web_token_path()
+    with contextlib.suppress(OSError):
+        token = path.read_text(encoding="utf-8").strip()
+        if len(token) >= 32:
+            return token
+    import secrets
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    token = secrets.token_urlsafe(32)
+    fd, tmp = tempfile.mkstemp(prefix=".web-token.", dir=path.parent)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(token + "\n")
+    with contextlib.suppress(OSError):
+        os.chmod(tmp, 0o600)
+    replace_file(tmp, path)
+    return path.read_text(encoding="utf-8").strip()  # another process can win the race: use its token
+
+
+def web_port() -> int:
+    try:
+        port = int(os.environ.get("TICKET_PROGRESS_PORT") or WEB_PORT_DEFAULT)
+    except ValueError:
+        port = WEB_PORT_DEFAULT
+    return port if 0 <= port < 65536 else WEB_PORT_DEFAULT
+
+
+def ticket_files() -> list[Path]:
+    try:
+        return sorted(p for p in state_dir().iterdir()
+                      if p.suffix == ".json" and not p.name.startswith(".") and TICKET_ID_RE.match(p.stem))
+    except OSError:
+        return []
+
+
+def ticket_summary(t: dict) -> dict:
+    steps = t.get("steps") or []
+    n = t.get("current_step") or 0
+    q = open_question(t)
+    return {
+        "id": t.get("id"), "title": t.get("title", ""), "status": t.get("status", ""),
+        "profile": (t.get("profile") or {}).get("name", ""), "branch": t.get("branch", ""),
+        "project_dir": t.get("project_dir", ""), "current_step": n, "steps": len(steps),
+        "done": sum(1 for x in steps if x.get("status") in ("done", "skipped")),
+        "stage": steps[n - 1].get("name", "") if 0 < n <= len(steps) else "",
+        "attention": t.get("attention"), "finished": t.get("finished"), "updated": t.get("updated"),
+        "question": {k: q.get(k) for k in ("id", "text", "gate")} if q else None,
+    }
+
+
+def web_tickets() -> list[dict]:
+    out = []
+    for path in ticket_files():
+        with contextlib.suppress(OSError, ValueError):
+            t = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(t, dict) and t.get("id") == path.stem:
+                out.append(ticket_summary(t))
+    out.sort(key=lambda x: (x["finished"] is not None, -(x["updated"] or 0)))
+    return out
+
+
+def web_state_mark() -> tuple:
+    """Changes when a ticket file or an inbox changes (the web service polls it for the events)."""
+    mark = []
+    try:
+        for p in state_dir().iterdir():
+            if p.suffix == ".json" or p.name.endswith(".inbox"):
+                with contextlib.suppress(OSError):
+                    st = p.stat()
+                    mark.append((p.name, st.st_mtime_ns, st.st_size))
+    except OSError:
+        pass
+    return tuple(sorted(mark))
+
+
+def web_answer(ticket_id: str, body: dict) -> dict:
+    """The human answers the open question (or the gate) of a ticket."""
+    t = read_ticket(ticket_id)
+    if t is None:
+        raise ToolError(f"No ticket {ticket_id}.")
+    qid = body.get("question")
+    q = _open_question(t, qid) if isinstance(qid, str) else None
+    if q is None:
+        raise ToolError("This question is not open any more. Load the ticket again.")
+    labels = [c["label"] for c in q["choices"]]
+    choices = body.get("choices") or []
+    if not isinstance(choices, list) or any(c not in labels for c in choices):
+        raise ToolError("Choose from the choices of the question.")
+    if len(choices) > (len(labels) if q.get("multi") else 1):
+        raise ToolError("This question takes one choice only.")
+    text = body.get("text") if isinstance(body.get("text"), str) else ""
+    if not choices and not text.strip():
+        raise ToolError("Choose an answer or write a text.")
+    write_inbox(ticket_id, {"kind": "answer", "question": q["id"], "choices": choices, "text": text[:4000],
+                            "via": "app"})
+    return {"ok": True}
+
+
+def web_message(ticket_id: str, body: dict) -> dict:
+    if read_ticket(ticket_id) is None:
+        raise ToolError(f"No ticket {ticket_id}.")
+    text = body.get("text") if isinstance(body.get("text"), str) else ""
+    if not text.strip():
+        raise ToolError("Write a message.")
+    stage = body.get("stage") if isinstance(body.get("stage"), int) else None
+    write_inbox(ticket_id, {"kind": "message", "text": text[:4000], "stage": stage})
+    return {"ok": True}
+
+
+def web_ui_path() -> Path:
+    return Path(__file__).resolve().parent / "web" / "index.html"
+
+
+def make_web_server(port: int | None = None):
+    """The HTTP server (not started). Port 0 = a free port (for the tests)."""
+    import hmac
+    import socket
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+
+    token = web_token()
+    host_name = socket.gethostname()
+
+    def loopback(netloc: str) -> bool:
+        name = netloc.rsplit(":", 1)[0] if not netloc.endswith("]") else netloc
+        return name.lower() in LOOPBACK_NAMES
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = f"{SERVER_NAME}/{SERVER_VERSION}"
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *a):  # quiet: no log of each request
+            pass
+
+        def origin_ok(self) -> str | None:
+            """The allowed Origin, "" for no Origin header, None for a refused one."""
+            origin = self.headers.get("Origin")
+            if not origin:
+                return ""
+            if origin in TRAY_ORIGINS:
+                return origin
+            parts = urlsplit(origin)
+            return origin if parts.scheme == "http" and loopback(parts.netloc) else None
+
+        def send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            origin = self.origin_ok()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def json(self, code: int, data: Any) -> None:
+            self.send(code, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+        def refuse(self) -> bool:
+            """DNS rebinding: a page of another site that points its name to 127.0.0.1 sends its own Host.
+            CSRF: a page of another site sends its Origin. Both are refused. /api also needs the token."""
+            if not loopback(self.headers.get("Host", "")):
+                self.json(403, {"error": "Host not allowed"})
+                return True
+            if self.origin_ok() is None:
+                self.json(403, {"error": "Origin not allowed"})
+                return True
+            if self.path.startswith("/api/"):
+                auth = self.headers.get("Authorization", "")
+                if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+                    self.json(401, {"error": "Missing or wrong token"})
+                    return True
+            return False
+
+        def do_OPTIONS(self):
+            origin = self.origin_ok()
+            if not origin or not loopback(self.headers.get("Host", "")):
+                self.send(403, b"", "text/plain")
+                return
+            self.send(204, b"", "text/plain", {"Access-Control-Allow-Methods": "GET, POST",
+                                               "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                                               "Access-Control-Max-Age": "600"})
+
+        def do_GET(self):
+            if self.refuse():
+                return
+            path = urlsplit(self.path).path
+            if path in ("/", "/index.html"):
+                try:
+                    body = web_ui_path().read_bytes()
+                except OSError:
+                    self.send(404, b"The web UI file is missing (web/index.html).", "text/plain")
+                    return
+                self.send(200, body, "text/html; charset=utf-8", {
+                    "Content-Security-Policy": "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+                    "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
+                    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                    "Referrer-Policy": "no-referrer"})
+                return
+            if path == "/api/info":
+                self.json(200, {"host": host_name, "version": SERVER_VERSION, "os": "windows" if IS_WINDOWS else sys.platform})
+            elif path == "/api/tickets":
+                self.json(200, {"host": host_name, "tickets": web_tickets()})
+            elif path.startswith("/api/tickets/"):
+                tid = path[len("/api/tickets/"):]
+                t = read_ticket(tid) if TICKET_ID_RE.match(tid) else None
+                if t is None:
+                    self.json(404, {"error": f"No ticket {tid}"})
+                else:
+                    self.json(200, {"ticket": t, "pending": len(inbox_files(tid))})
+            elif path == "/api/events":
+                self.events()
+            else:
+                self.json(404, {"error": "Not found"})
+
+        def events(self):
+            """Server-Sent Events: "changed" when a ticket or an inbox changes, a comment every 15 s."""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            origin = self.origin_ok()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+            self.end_headers()
+            self.close_connection = True
+            mark, quiet = None, 0.0
+            try:
+                while not self.server.stopping:
+                    new = web_state_mark()
+                    if new != mark:
+                        mark = new
+                        self.wfile.write(b"event: changed\ndata: {}\n\n")
+                        self.wfile.flush()
+                        quiet = 0.0
+                    elif quiet >= 15:
+                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.flush()
+                        quiet = 0.0
+                    time.sleep(0.5)
+                    quiet += 0.5
+            except OSError:  # the client went away
+                pass
+
+        def do_POST(self):
+            if self.refuse():
+                return
+            parts = urlsplit(self.path).path.strip("/").split("/")
+            if len(parts) != 4 or parts[:2] != ["api", "tickets"] or parts[3] not in ("answer", "message") \
+                    or not TICKET_ID_RE.match(parts[2]):
+                self.json(404, {"error": "Not found"})
+                return
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                self.json(415, {"error": "Send JSON"})
+                return
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = -1
+            if not 0 < size <= WEB_MAX_BODY:
+                self.json(413, {"error": "Body size"})
+                return
+            try:
+                body = json.loads(self.rfile.read(size).decode("utf-8"))
+                if not isinstance(body, dict):
+                    raise ValueError
+            except (ValueError, UnicodeDecodeError):
+                self.json(400, {"error": "Not a JSON object"})
+                return
+            try:
+                fn = web_answer if parts[3] == "answer" else web_message
+                self.json(200, fn(parts[2], body))
+            except ToolError as e:
+                self.json(409, {"error": str(e)})
+
+
+    class Server(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = not IS_WINDOWS  # on Windows this lets two servers use one port
+        stopping = False
+
+    return Server(("127.0.0.1", WEB_PORT_DEFAULT if port is None else port), Handler)
+
+
+def cmd_web(argv: list[str]) -> int:
+    port = web_port()
+    if "--port" in argv:
+        try:
+            port = int(argv[argv.index("--port") + 1])
+        except (IndexError, ValueError):
+            print("--port needs a number", file=sys.stderr)
+            return 2
+    try:
+        server = make_web_server(port)
+    except OSError as e:
+        print(f"Cannot listen on 127.0.0.1:{port}: {e}. Is the web service running already? "
+              "Set another port with --port or TICKET_PROGRESS_PORT.", file=sys.stderr)
+        return 1
+    print(f"Ticket Progress web: http://127.0.0.1:{server.server_address[1]}/#token=<the token of "
+          f"'{Path(__file__).name} token'>", flush=True)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stopping = True
+        server.server_close()
+    return 0
+
+
+def utf8_stdio() -> None:
+    """MCP and hook messages are UTF-8 JSON lines. Windows uses the ANSI code page and CRLF by default."""
+    for stream, kw in ((sys.stdin, {}), (sys.stdout, {"newline": "\n"})):
+        with contextlib.suppress(AttributeError, ValueError, OSError):
+            stream.reconfigure(encoding="utf-8", **kw)
+
+
 def main(argv: list[str]) -> int:
+    utf8_stdio()
     if len(argv) > 1 and argv[1] == "hook":
         return hook_cli()
     if len(argv) > 1 and argv[1] == "add-defaults":
@@ -2546,6 +3006,14 @@ def main(argv: list[str]) -> int:
         # install-hook [settings.json]: default ~/.claude/settings.json
         path = Path(argv[2]).expanduser() if len(argv) > 2 else claude_settings_path()
         print(set_hooks(path, argv[1] == "install-hook"))
+        return 0
+    if len(argv) > 1 and argv[1] == "web":
+        return cmd_web(argv[2:])
+    if len(argv) > 1 and argv[1] == "token":
+        print(web_token())
+        return 0
+    if len(argv) > 1 and argv[1] == "hook-command":
+        print(hook_command())
         return 0
     if len(argv) > 1 and argv[1] == "demo":
         demo(*(argv[2:3]))

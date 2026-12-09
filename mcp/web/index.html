@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket Progress</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6676; --line: #dde1e7;
+  --accent: #2f6fde; --accent-text: #ffffff; --ok: #1f8a4c; --warn: #b26a00; --bad: #c73a3a;
+  --wait-bg: #fff4dc; --wait-line: #f0c46b; --chip: #eef1f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181d; --panel: #1d2128; --text: #e6e9ee; --muted: #9aa3b2; --line: #2e343e;
+    --accent: #5b8ef0; --accent-text: #0d1117; --ok: #4cc27f; --warn: #e3a43b; --bad: #f07272;
+    --wait-bg: #3a2f17; --wait-line: #7a5d1f; --chip: #262b34;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif; }
+header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--panel);
+  border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+header h1 { font-size: 16px; margin: 0; }
+.host { color: var(--muted); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); display: inline-block; }
+.dot.on { background: var(--ok); }
+main { display: grid; grid-template-columns: 300px 1fr; gap: 16px; padding: 16px; max-width: 1200px; margin: 0 auto; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  cursor: pointer; text-align: left; color: inherit; font: inherit; width: 100%; }
+.card:hover { border-color: var(--accent); }
+.card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.card.wait { background: var(--wait-bg); border-color: var(--wait-line); }
+.card .id { font-weight: 600; }
+.card .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar { height: 4px; background: var(--chip); border-radius: 2px; margin-top: 6px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); }
+section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+section.panel h2 { font-size: 15px; margin: 0 0 8px; }
+section.panel h3 { font-size: 13px; margin: 0 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.meta a { color: var(--accent); }
+ol.steps { list-style: none; padding: 0; margin: 0; }
+ol.steps li { display: flex; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+ol.steps li:last-child { border-bottom: 0; }
+.st { width: 18px; text-align: center; flex: none; }
+.st.done { color: var(--ok); } .st.active { color: var(--accent); } .st.waiting { color: var(--warn); }
+.st.failed { color: var(--bad); } .st.pending { color: var(--muted); }
+.gate { font-size: 11px; color: var(--warn); border: 1px solid var(--wait-line); border-radius: 4px; padding: 0 4px; }
+.note { color: var(--muted); font-size: 12px; }
+.q { background: var(--wait-bg); border-color: var(--wait-line); }
+.q p { margin: 0 0 10px; white-space: pre-wrap; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.choice { border: 1px solid var(--line); background: var(--panel); color: inherit; border-radius: 6px; padding: 6px 10px;
+  cursor: pointer; font: inherit; text-align: left; max-width: 100%; }
+.choice small { display: block; color: var(--muted); }
+.choice.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+textarea { width: 100%; min-height: 64px; resize: vertical; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: inherit; font: inherit; padding: 8px; }
+.row { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+button.primary { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 6px; padding: 7px 14px;
+  font: inherit; font-weight: 600; cursor: pointer; }
+button.primary:disabled { opacity: .5; cursor: default; }
+.err { color: var(--bad); }
+.okmsg { color: var(--ok); }
+pre { background: var(--chip); padding: 8px; border-radius: 6px; overflow: auto; max-height: 220px; font-size: 12px; margin: 6px 0 0; }
+ul.log { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+ul.log li { padding: 2px 0; } ul.log .warn { color: var(--warn); } ul.log .error { color: var(--bad); }
+.empty { color: var(--muted); padding: 20px; text-align: center; }
+.tokenbox { max-width: 520px; margin: 40px auto; }
+input[type=password] { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot" title="Live updates"></span>
+  <h1>Ticket Progress</h1>
+  <span class="host" id="host"></span>
+</header>
+<div id="app"></div>
+<script>
+'use strict';
+const TOKEN_KEY = 'ticket-progress-token';
+let token = '';
+let tickets = [];
+let selected = null;
+let detail = null;
+let draft = {choices: [], text: '', qid: null};
+const app = document.getElementById('app');
+
+function readToken() {
+  const m = /(?:^|[#&])token=([^&]+)/.exec(location.hash);
+  if (m) {
+    token = decodeURIComponent(m[1]);
+    try { sessionStorage.setItem(TOKEN_KEY, token); } catch (e) {}
+    history.replaceState(null, '', location.pathname + location.search);
+  } else {
+    try { token = sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) {}
+  }
+  const t = /(?:^|[#&?])ticket=([^&]+)/.exec(location.hash + '&' + location.search);
+  if (t) selected = decodeURIComponent(t[1]);
+}
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k instanceof Node ? k : String(k));
+  return e;
+}
+
+async function api(path, body) {
+  const opt = {headers: {Authorization: 'Bearer ' + token}};
+  if (body !== undefined) {
+    opt.method = 'POST';
+    opt.headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opt);
+  if (r.status === 401) { askToken('The token is wrong.'); throw new Error('token'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+
+function askToken(msg) {
+  token = '';
+  try { sessionStorage.removeItem(TOKEN_KEY); } catch (e) {}
+  const input = el('input', {type: 'password', placeholder: 'Token', autocomplete: 'off'});
+  app.replaceChildren(el('section', {class: 'panel tokenbox'},
+    el('h2', {}, 'Token'),
+    el('p', {}, 'Give the token of this host. Get it with: ', el('code', {}, 'ticket_progress_mcp.py token')),
+    msg ? el('p', {class: 'err'}, msg) : null,
+    input,
+    el('div', {class: 'row'}, el('button', {class: 'primary', onclick: () => {
+      token = input.value.trim();
+      try { sessionStorage.setItem(TOKEN_KEY, token); } catch (e) {}
+      start();
+    }}, 'Connect'))));
+}
+
+const STATUS_ICON = {done: '✓', active: '●', waiting: '⏸', failed: '✗', pending: '○'};
+const fmtTime = s => s ? new Date(s * 1000).toLocaleString() : '';
+
+function renderList() {
+  if (!tickets.length) return el('div', {class: 'empty'}, 'No tickets on this host.');
+  return el('div', {class: 'list'}, tickets.map(t => el('button', {
+      class: 'card' + (t.id === selected ? ' sel' : '') + (t.question ? ' wait' : ''),
+      onclick: () => { selected = t.id; draft = {choices: [], text: '', qid: null}; loadDetail(); }},
+    el('div', {class: 'id'}, t.id, t.question ? (t.question.gate ? '  · gate waits' : '  · question') : '',
+      t.finished ? '  · finished' : ''),
+    el('div', {class: 'sub'}, t.title || t.profile || ''),
+    el('div', {class: 'sub'}, t.current_step ? `Stage ${t.current_step}/${t.steps}: ${t.stage}` : `${t.steps} stages`),
+    el('div', {class: 'bar'}, el('i', {style: `width:${t.steps ? Math.round(100 * t.done / t.steps) : 0}%`})))));
+}
+
+function openQuestion(t) {
+  const qs = t.questions || [];
+  for (let i = qs.length - 1; i >= 0; i--) if (!qs[i].answer) return qs[i];
+  return null;
+}
+
+function renderQuestion(t, q, pending) {
+  if (draft.qid !== q.id) draft = {choices: [], text: '', qid: q.id};
+  const status = el('span', {class: 'note'});
+  const send = el('button', {class: 'primary', onclick: async () => {
+    send.disabled = true;
+    try {
+      await api(`/api/tickets/${encodeURIComponent(t.id)}/answer`, {question: q.id, choices: draft.choices, text: draft.text});
+      status.className = 'okmsg';
+      status.textContent = 'Sent. The agent reads it at its next step.';
+      draft = {choices: [], text: '', qid: q.id};
+    } catch (e) {
+      status.className = 'err';
+      status.textContent = e.message;
+      send.disabled = false;
+    }
+  }}, q.gate ? 'Send decision' : 'Send answer');
+  const area = el('textarea', {placeholder: q.gate ? 'What must change? (needed for "Request changes")' : 'Your answer (optional when you choose)'});
+  area.value = draft.text;
+  area.addEventListener('input', () => { draft.text = area.value; });
+  const buttons = (q.choices || []).map(c => {
+    const b = el('button', {class: 'choice' + (draft.choices.includes(c.label) ? ' on' : ''), onclick: () => {
+      if (q.multi) {
+        draft.choices = draft.choices.includes(c.label) ? draft.choices.filter(x => x !== c.label) : [...draft.choices, c.label];
+      } else {
+        draft.choices = draft.choices[0] === c.label ? [] : [c.label];
+      }
+      for (const other of b.parentNode.children) other.classList.toggle('on', draft.choices.includes(other.dataset.label));
+    }}, c.label + (q.recommended === c.label ? ' (recommended)' : ''), c.description ? el('small', {}, c.description) : null);
+    b.dataset.label = c.label;
+    return b;
+  });
+  return el('section', {class: 'panel q'},
+    el('h3', {}, q.gate ? `Gate: stage ${q.stage || ''} needs your approval` : 'Question from the agent'),
+    el('p', {}, q.text),
+    buttons.length ? el('div', {class: 'choices'}, buttons) : null,
+    q.multi ? el('div', {class: 'note'}, 'You can choose more than one.') : null,
+    area,
+    el('div', {class: 'row'}, send, status,
+      pending ? el('span', {class: 'note'}, `${pending} answer(s) not read by the agent yet.`) : null));
+}
+
+function renderMessage(t) {
+  const area = el('textarea', {placeholder: 'A message to the agent. It gets it at its next ticket step.'});
+  const status = el('span', {class: 'note'});
+  const send = el('button', {class: 'primary', onclick: async () => {
+    if (!area.value.trim()) return;
+    send.disabled = true;
+    try {
+      await api(`/api/tickets/${encodeURIComponent(t.id)}/message`, {text: area.value, stage: t.current_step || null});
+      area.value = '';
+      status.className = 'okmsg';
+      status.textContent = 'Sent.';
+    } catch (e) {
+      status.className = 'err';
+      status.textContent = e.message;
+    }
+    send.disabled = false;
+  }}, 'Send message');
+  return el('section', {class: 'panel'}, el('h3', {}, 'Message to the agent'), area, el('div', {class: 'row'}, send, status));
+}
+
+function renderDetail() {
+  if (!detail) return el('div', {class: 'empty'}, tickets.length ? 'Choose a ticket.' : '');
+  const t = detail.ticket;
+  const q = openQuestion(t);
+  const links = [['Jira', t.jira_url], ['MR', t.mr_url], ['Pipeline', t.pipeline_url]]
+    .filter(([, u]) => /^https?:\/\//.test(u || ''))
+    .map(([n, u]) => el('a', {href: u, target: '_blank', rel: 'noopener noreferrer'}, n));
+  const runs = (t.test_runs || []).slice(-3).reverse();
+  return el('div', {},
+    el('section', {class: 'panel'},
+      el('h2', {}, `${t.id}  ${t.title || ''}`),
+      el('div', {class: 'meta'},
+        (t.profile || {}).name ? el('span', {}, 'Flow: ' + t.profile.name) : null,
+        t.branch ? el('span', {}, 'Branch: ' + t.branch) : null,
+        t.project_dir ? el('span', {}, 'Folder: ' + t.project_dir) : null,
+        el('span', {}, 'Updated: ' + fmtTime(t.updated)), ...links),
+      t.attention && t.attention.kind === 'blocked' ? el('p', {class: 'err'}, 'Blocked: ' + t.attention.message) : null),
+    q ? renderQuestion(t, q, detail.pending) : null,
+    el('section', {class: 'panel'}, el('h3', {}, 'Stages'),
+      el('ol', {class: 'steps'}, (t.steps || []).map(s => el('li', {},
+        el('span', {class: 'st ' + s.status, title: s.status}, STATUS_ICON[s.status] || '?'),
+        el('span', {}, `${s.n}. ${s.name} `, s.gate ? el('span', {class: 'gate'}, 'gate') : null,
+          s.note ? el('div', {class: 'note'}, s.note) : null))))),
+    t.finished ? null : renderMessage(t),
+    runs.length ? el('section', {class: 'panel'}, el('h3', {}, 'Test runs (by the server)'),
+      runs.map(r => el('div', {},
+        el('div', {class: r.passed ? 'okmsg' : 'err'}, `${r.passed ? 'PASSED' : 'FAILED'} (exit ${r.exit}, ${r.seconds} s, stage ${r.step}) ${fmtTime(r.at)}`),
+        el('div', {class: 'note'}, r.command),
+        el('pre', {}, (r.output || '').split('\n').slice(-15).join('\n'))))) : null,
+    el('section', {class: 'panel'}, el('h3', {}, 'Log'),
+      el('ul', {class: 'log'}, (t.log || []).slice(-15).reverse().map(x =>
+        el('li', {class: x.level}, `${new Date(x.at * 1000).toLocaleTimeString()}  ${x.text}`)))));
+}
+
+let stale = false;
+document.addEventListener('focusout', () => setTimeout(() => { if (stale) render(); }, 300));
+
+function render() {
+  const active = document.activeElement;
+  const typing = active && active.tagName === 'TEXTAREA' && app.contains(active);
+  if (typing) { stale = true; return; }  // do not take the text field away while the human types
+  stale = false;
+  app.replaceChildren(el('main', {}, el('div', {}, renderList()), el('div', {}, renderDetail())));
+}
+
+async function loadList() {
+  const data = await api('/api/tickets');
+  document.getElementById('host').textContent = data.host ? '· ' + data.host : '';
+  tickets = data.tickets || [];
+  if (!selected && tickets.length) selected = tickets[0].id;
+}
+
+async function loadDetail() {
+  if (!selected) { detail = null; render(); return; }
+  try { detail = await api('/api/tickets/' + encodeURIComponent(selected)); } catch (e) { detail = null; }
+  render();
+}
+
+async function refresh() {
+  try { await loadList(); await loadDetail(); } catch (e) { if (e.message !== 'token') console.warn(e); }
+}
+
+let timer = null;
+function soon() { clearTimeout(timer); timer = setTimeout(refresh, 150); }
+
+async function listen() {
+  const dot = document.getElementById('dot');
+  let wait = 1000;
+  while (token) {
+    try {
+      const r = await fetch('/api/events', {headers: {Authorization: 'Bearer ' + token}});
+      if (r.status === 401) { askToken('The token is wrong.'); return; }
+      if (!r.ok || !r.body) throw new Error('events ' + r.status);
+      dot.classList.add('on');
+      wait = 1000;
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          if (/^event: changed/m.test(block)) soon();
+        }
+      }
+    } catch (e) { /* try again */ }
+    dot.classList.remove('on');
+    await new Promise(res => setTimeout(res, wait));
+    wait = Math.min(wait * 2, 30000);
+  }
+}
+
+let listening = false;
+async function start() {
+  if (!token) { askToken(''); return; }
+  await refresh();
+  if (!listening && token) { listening = true; listen().finally(() => { listening = false; }); }
+}
+
+readToken();
+start();
+</script>
+</body>
+</html>

@@ -937,3 +937,235 @@ class LockTest(Base):
         # Going back to the lock stage removes the lock.
         self.ok("ticket_step", step=1, status="active")
         self.assertIsNone(self.state()["locked_tests"])
+
+
+class PlatformTest(Base):
+    """The parts that differ on Windows. The Windows CI job runs them on a real Windows."""
+
+    def test_file_lock_lets_one_writer_in_at_a_time(self):
+        lock = self.dir / ".x.lock"
+        inside, overlap = [], []
+
+        def work():
+            for _ in range(20):
+                with tp.file_lock(lock):
+                    inside.append(1)
+                    if len(inside) > 1:
+                        overlap.append(1)
+                    time.sleep(0.001)
+                    inside.pop()
+        threads = [threading.Thread(target=work) for _ in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(overlap, [])
+
+    def test_bash_from_the_environment(self):
+        fake = self.dir / "bash.exe"
+        fake.write_text("")
+        old = os.environ.get("TICKET_PROGRESS_BASH")
+        try:
+            os.environ["TICKET_PROGRESS_BASH"] = str(fake)
+            self.assertEqual(tp.find_bash(), str(fake))
+            os.environ["TICKET_PROGRESS_BASH"] = str(self.dir / "missing.exe")
+            with self.assertRaises(tp.ToolError):
+                tp.find_bash()
+        finally:
+            if old is None:
+                os.environ.pop("TICKET_PROGRESS_BASH", None)
+            else:
+                os.environ["TICKET_PROGRESS_BASH"] = old
+
+    @unittest.skipUnless(tp.IS_WINDOWS, "Windows only")
+    def test_windows_finds_git_bash_not_wsl(self):
+        bash = tp.find_bash()
+        self.assertTrue(Path(bash).is_file(), bash)
+        self.assertFalse(tp.is_wsl_bash(Path(bash)), bash)
+        r = subprocess.run([bash, "-c", "echo $((40+2))"], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "42")
+
+    @unittest.skipUnless(tp.IS_WINDOWS, "Windows only")
+    def test_windows_folders(self):
+        os.environ.pop("TICKET_PROGRESS_DIR")
+        try:
+            self.assertEqual(tp.state_dir(), Path(os.environ["LOCALAPPDATA"]) / "ticket-progress" / "state")
+            self.assertEqual(tp.config_dir(), Path(os.environ["APPDATA"]) / "ticket-progress")
+        finally:
+            os.environ["TICKET_PROGRESS_DIR"] = str(self.dir)
+
+    @unittest.skipUnless(tp.IS_WINDOWS, "Windows only")
+    def test_windows_replace_waits_for_a_reader(self):
+        target = self.dir / "t.json"
+        target.write_text("old")
+        reader = open(target)
+
+        def close_later():
+            time.sleep(0.2)
+            reader.close()
+        threading.Thread(target=close_later).start()
+        tmp = self.dir / "t.tmp"
+        tmp.write_text("new")
+        tp.replace_file(tmp, target)
+        self.assertEqual(target.read_text(), "new")
+
+    def test_hook_command_is_found_again(self):
+        cmd = tp.hook_command()
+        self.assertTrue(tp.is_our_hook(cmd), cmd)
+        self.assertTrue(tp.is_our_hook("python3 /a/ticket_progress_mcp.py hook"))
+        self.assertTrue(tp.is_our_hook('"C:/Py/python.exe" "C:/x/ticket_progress_mcp.py" hook'))
+        self.assertFalse(tp.is_our_hook("python3 /a/other.py hook"))
+        if tp.IS_WINDOWS:
+            self.assertNotIn("\\", cmd)
+            self.assertTrue(cmd.startswith('"'))
+
+    def test_install_hook_replaces_an_old_entry(self):
+        settings = self.dir / "claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        old = {"type": "command", "command": "python3 /old/ticket_progress_mcp.py hook"}
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [old]}]}}))
+        tp.set_hooks(settings, True)
+        data = json.loads(settings.read_text())
+        cmds = [h["command"] for g in data["hooks"]["PreToolUse"] for h in g["hooks"]]
+        self.assertEqual(cmds, [tp.hook_command()])
+        tp.set_hooks(settings, False)
+        self.assertNotIn("hooks", json.loads(settings.read_text()))
+
+    def test_hook_reads_and_writes_utf8(self):
+        self.ok("ticket_start")
+        self.ok("ticket_step", step=1, status="active")
+        self.ok("ticket_ask", question="Which UART?", wait_seconds=0)
+        tp.remember_session("sess-u", "T-1")
+        data = {"hook_event_name": "UserPromptSubmit", "session_id": "sess-u", "prompt": "UART2 – über ✓ שלום"}
+        env = {**os.environ, "PYTHONIOENCODING": ""}
+        env.pop("PYTHONIOENCODING")
+        proc = subprocess.run([sys.executable, tp.__file__, "hook"], input=json.dumps(data, ensure_ascii=False).encode(),
+                              capture_output=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(b"q1", proc.stdout)
+        text, _ = self.call("ticket_wait_answer", question_id="q1", wait_seconds=0)
+        self.assertIn("UART2 – über ✓ שלום", text)
+
+    def test_run_tests_timeout_stops_the_children(self):
+        self.ok("ticket_start")
+        self.ok("ticket_step", step=1, status="active")
+        self.passing_repo()
+        repo = Path(self.state()["project_dir"])
+        (repo / ".claude" / "test-command").unlink()
+        marker = repo / "late.txt"
+        start = time.monotonic()
+        text = self.ok("ticket_run_tests", command="(sleep 3; echo late > late.txt) & sleep 30",
+                       timeout_seconds=1)
+        self.assertIn("TIMEOUT", text)
+        self.assertLess(time.monotonic() - start, 20)
+        time.sleep(3.5)
+        self.assertFalse(marker.exists(), "a child of the test command still runs after the timeout")
+
+
+class WebTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.server = tp.make_web_server(0)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self.thread.start()
+        self.token = tp.web_token()
+        self.ok("ticket_start")
+
+    def tearDown(self):
+        self.server.stopping = True
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def req(self, path, body=None, token=True, headers=None, method=None):
+        import urllib.error
+        import urllib.request
+        h = {"Authorization": f"Bearer {self.token}"} if token else {}
+        h.update(headers or {})
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw) if raw and "json" in resp.headers.get("Content-Type", "") else raw), resp.headers
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            return e.code, (json.loads(raw) if raw[:1] == b"{" else raw), e.headers
+
+    def test_token_file(self):
+        self.assertGreaterEqual(len(self.token), 32)
+        self.assertEqual(tp.web_token(), self.token)
+        if not tp.IS_WINDOWS:
+            self.assertEqual(tp.web_token_path().stat().st_mode & 0o777, 0o600)
+
+    def test_api_needs_the_token(self):
+        self.assertEqual(self.req("/api/tickets", token=False)[0], 401)
+        self.assertEqual(self.req("/api/tickets", headers={"Authorization": "Bearer nope"})[0], 401)
+        code, data, _ = self.req("/api/tickets")
+        self.assertEqual(code, 200)
+        self.assertEqual([t["id"] for t in data["tickets"]], ["T-1"])
+
+    def test_page_needs_no_token_and_has_a_csp(self):
+        code, body, headers = self.req("/", token=False)
+        self.assertEqual(code, 200)
+        self.assertIn(b"Ticket Progress", body)
+        self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
+
+    def test_refuses_other_hosts_and_origins(self):
+        # DNS rebinding: the browser sends the name of the other site as Host.
+        self.assertEqual(self.req("/api/tickets", headers={"Host": "evil.example:80"})[0], 403)
+        self.assertEqual(self.req("/", token=False, headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(self.req("/api/tickets", headers={"Origin": "https://evil.example"})[0], 403)
+        code, _, headers = self.req("/api/tickets", headers={"Origin": "http://tauri.localhost"})
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], "http://tauri.localhost")
+        # Through an SSH tunnel the port is a different one: the name is what counts.
+        self.assertEqual(self.req("/api/tickets", headers={"Host": "localhost:51234"})[0], 200)
+        self.assertEqual(self.req("/api/tickets", method="OPTIONS", token=False,
+                                  headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.req("/api/tickets", method="OPTIONS", token=False,
+                                  headers={"Origin": "tauri://localhost"})[0], 204)
+
+    def test_answer_goes_to_the_inbox(self):
+        self.ok("ticket_step", step=1, status="active")
+        self.ok("ticket_ask", question="Which UART?", choices=["UART1", "UART2"], wait_seconds=0)
+        code, data, _ = self.req("/api/tickets/T-1")
+        self.assertEqual(code, 200)
+        self.assertEqual(data["ticket"]["questions"][-1]["id"], "q1")
+        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART9"]})[0], 409)
+        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART1", "UART2"]})[0], 409)
+        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q9", "text": "x"})[0], 409)
+        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART2"], "text": "the fast one"})[0], 200)
+        self.assertEqual(self.req("/api/tickets/T-1")[1]["pending"], 1)
+        text, _ = self.call("ticket_wait_answer", question_id="q1", wait_seconds=0)
+        self.assertIn("UART2", text)
+        self.assertIn("the fast one", text)
+
+    def test_gate_decision_and_message(self):
+        self.ok("ticket_step", step=1, status="active")
+        self.assertEqual(self.req("/api/tickets/T-1/message", {"text": "use DMA", "stage": 1})[0], 200)
+        text = self.ok("ticket_messages")
+        self.assertIn("use DMA", text)
+        self.assertEqual(self.req("/api/tickets/T-9/message", {"text": "x"})[0], 409)
+        self.assertEqual(self.req("/api/tickets/..%2Fx/message", {"text": "x"})[0], 404)
+
+    def test_body_rules(self):
+        self.assertEqual(self.req("/api/tickets/T-1/message", body=None, method="POST")[0], 415)
+        big = {"text": "x" * (tp.WEB_MAX_BODY + 10)}
+        self.assertEqual(self.req("/api/tickets/T-1/message", big)[0], 413)
+
+    def test_events_tell_about_a_change(self):
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/api/events", headers={"Authorization": f"Bearer {self.token}"})
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.readline(), b"event: changed\n")  # the first state
+        resp.readline(), resp.readline()
+        self.ok("ticket_step", step=1, status="active")
+        self.assertEqual(resp.readline(), b"event: changed\n")
+        conn.close()
