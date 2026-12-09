@@ -1,0 +1,88 @@
+design: windows-ssh-orca
+status: draft            # needs human approval before work starts
+branch: windows-ssh-orca
+merge_target: one codebase (no long-lived Windows copy)
+
+decisions:
+  claude_runs_on: [windows-native, linux-via-ssh]   # T3 Code / Orca built-in SSH remote
+  windows_ui: tauri-tray-showing-server-web-ui
+  linux_ui: keep GNOME panel + GTK app; add web UI
+  transport: port service on 127.0.0.1 per host; tray opens SSH tunnel to Linux hosts
+  service: {linux: systemd --user, windows: started by tray}
+  agents_per_ticket: one driver, many read-only helpers in the driver worktree
+  driver_lost: ticket waits; human picks new driver in UI
+  tray_hosts: many at once (local + ssh)
+  windows_test_shell: Git Bash (never System32\bash.exe = WSL)
+
+files:
+  mcp/ticket_progress_mcp.py:
+    change:
+      - state_dir / config_dir: "%LOCALAPPDATA% / %APPDATA% on Windows, XDG on Linux"
+      - lock_file(fh): "fcntl.flock on Linux, msvcrt.locking on Windows (replaces direct fcntl use)"
+      - find_bash(): "git --exec-path -> Git for Windows bash.exe; refuse System32\\bash.exe"
+      - tool_ticket_run_tests: "use find_bash(); timeout kills tree: killpg (Linux) / taskkill /T /F (Windows)"
+      - hook_command(): "py -3 + list2cmdline on Windows; python3 + shlex on Linux"
+      - same_path(a, b): "normcase + forward slashes for git roots and file paths"
+      - hook_decision: "role rules for helpers; last_seen; SessionEnd event"
+      - HOOK_EVENTS: "add SessionEnd"
+    new:
+      - tool_ticket_report: "helper sends a finding to the driver"
+      - session_role(t, session_id): "driver | helper | none"
+      - set_driver(ticket_id, session_id, by_human): "used by POST /driver only"
+      - cmd_serve(port): "ThreadingHTTPServer on 127.0.0.1, token, Host/Origin checks, SSE"
+      - cmd_token(): "prints the serve token (used by the tray over ssh)"
+  mcp/web/index.html:
+    new: "web UI: ticket list, progress, questions, gates, driver/helpers, pick driver"
+  mcp/test_ticket_progress_mcp.py:
+    add_tests: [lock_file, find_bash, hook_command quoting, same_path,
+                serve auth (token, Host, Origin), serve SSE, answer via API,
+                helper denied stage tools, helper denied Edit/Write/Bash,
+                ticket_report, driver lost, human takeover, autocrlf blob hash]
+  tray/src-tauri/:
+    new: "tray icon + count, notifications, host manager, ssh tunnels with backoff, local serve child"
+  tray/ui/index.html:
+    new: "combined ticket list of all hosts; opens host web UI with token in URL fragment"
+  .github/workflows/ci.yml:
+    new_jobs: [python-linux, python-windows, tray-windows]
+  install.sh:
+    change: "add and enable systemd user unit ticket-progress.service"
+  install.ps1:
+    new: "Windows install: copy server, add hook with py -3, install tray"
+  README.md / docs/do-ticket-progress.md:
+    change: "Windows, SSH and Orca setup"
+
+state_changes:
+  ticket:
+    driver: {session: str, since: iso-time}
+    sessions: {"<session_id>": {role: "driver|helper", last_seen: iso-time, ended: bool}}
+    reports: [{session: str, time: iso-time, text: str}]
+
+api:  # all /api need "Authorization: Bearer <token>"; Host must be 127.0.0.1:<port> or localhost:<port>
+  - GET  /api/tickets
+  - GET  /api/tickets/{id}
+  - GET  /api/events                  # SSE, file polling 500 ms
+  - POST /api/tickets/{id}/answer     # writes inbox (same as GTK app)
+  - POST /api/tickets/{id}/driver     # human picks driver
+  - GET  /                            # web UI
+
+flow_of_ssh_mode:
+  - T3 Code / Orca on Windows open SSH remote to Linux PC
+  - they start claude on Linux; MCP server + hook run on Linux; state on Linux
+  - systemd service on Linux serves 127.0.0.1:47120
+  - tray on Windows: ssh -N -L <local>:127.0.0.1:47120 linuxpc; reads token via ssh
+  - tray gets SSE events -> Windows notification; click -> host web UI -> answer -> POST -> inbox -> agent reads with ticket_wait_answer
+
+work_order: [server-on-windows + windows CI, driver/helper roles, serve API + systemd, web UI, tauri tray + CI build, docs + install.ps1]
+
+not_testable_here: [tray on Windows, notifications, real SSH tunnel, T3/Orca SSH remote]
+risks:
+  - hook fails open (also for roles)
+  - two UIs (GTK + web) to keep the same
+  - Orca SSH worktree support not confirmed in official docs
+  - T3 SSH launch needs Node.js on the Linux PC
+  - unsigned tray installer -> SmartScreen warning
+
+open_questions:
+  - helpers and Bash: deny all (milestone 1) or allow and trust the lock check
+  - port per user on shared Linux PCs (configurable, default 47120)
+  - flow editor + marketplace on Windows (not in milestone 1)
