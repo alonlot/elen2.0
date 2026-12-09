@@ -1,7 +1,9 @@
 # Ticket Progress
 
 A GNOME Shell extension, a desktop app and an MCP server. Claude Code uses the MCP server to
-show the progress of a do-ticket run in the GNOME top panel and in the app. When T3 Code runs
+show the progress of a do-ticket run in the GNOME top panel and in the app. On **Windows**, a
+native tray app shows the tickets of your PC and of Linux PCs that you use over SSH (with T3
+Code or Orca). See [Windows, SSH and Orca](#windows-ssh-and-orca). When T3 Code runs
 the Claude session, the ticket is linked to its T3 Code thread: one click opens that thread.
 
 The stages of the work come from **flow profiles** that you make in the app. Each profile is
@@ -288,6 +290,77 @@ Then:
 
 Remove: `./uninstall.sh`.
 
+## Windows, SSH and Orca
+
+![The tray app](docs/screenshots/tray-gate.png)
+
+Claude Code can run on Windows, or on a Linux PC that T3 Code or Orca start through their SSH
+remote. In both cases, the MCP server, the gate hook and the ticket state are on the **same
+computer as Claude**. The tray app on Windows shows the tickets of all your computers.
+
+```
+Windows PC                                 Linux PC
+Ticket Progress app  ==ssh -L tunnel==>    ticket_progress_mcp.py api  (127.0.0.1:47120)
+  local API service (127.0.0.1:47120)      T3 Code / Orca remote -> claude -> MCP + hook
+  T3 Code / Orca -> claude -> MCP + hook   GNOME panel and app (as before)
+```
+
+**On Windows** (Python 3.11+ from python.org, Git for Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It installs the MCP server in `%LOCALAPPDATA%\ticket-progress`, registers it with Claude Code,
+adds the gate hook, installs the tray app (PySide6) and a Start menu and a login shortcut.
+Remove: `.\uninstall.ps1`. A one-file `TicketProgress.exe` is also built by CI (artifact
+`TicketProgress-windows`); it is not signed, so Windows SmartScreen shows a warning.
+
+**On each Linux PC that you use over SSH** (no GNOME needed):
+
+```bash
+./install.sh --server-only
+```
+
+It installs the MCP server and the hook, and the API service as the systemd user unit
+`ticket-progress-api`. T3 Code and Orca start Claude on the Linux PC, so the hook must be in the
+Linux `~/.claude/settings.json`, not on Windows.
+
+**In the tray app:** Hosts > Add > kind "Linux PC over SSH" > the SSH target (`user@linux-pc`
+or an alias from `~/.ssh/config`). The app reads the token with `ssh <target> python3 <server> token`
+and opens `ssh -N -L <free port>:127.0.0.1:47120 <target>`. SSH must work without a password
+prompt: put your key in the Windows ssh-agent (`Start-Service ssh-agent; ssh-add`).
+
+What the app does:
+
+- One list of the tickets of all hosts, with the stage and a progress bar.
+- A notification and a red count on the tray icon when a question or a gate waits for you.
+- Answer a question or approve a gate, send a message to the agent, see the stages, the test
+  runs of the server and the log.
+- Light and dark mode (it follows Windows). Closing the window keeps the app in the tray.
+- A host that does not answer shows the error, and the app connects again (1 s to 30 s).
+
+**The API service** (`ticket_progress_mcp.py api`) is a JSON API, not a web page. It listens on
+127.0.0.1 only. Each request needs the token (`ticket_progress_mcp.py token`, a file that only
+you can read). Requests from a browser (an `Origin` header) or with another host name (DNS
+rebinding) are refused. Over SSH, only your SSH login reaches it.
+
+**On Windows, the server:**
+
+- State: `%LOCALAPPDATA%\ticket-progress\state`. Flows: `%APPDATA%\ticket-progress\flows`.
+- The test command (`.claude/test-command`) runs in Git Bash, the same as on Linux. The server
+  never uses `C:\Windows\System32\bash.exe` (that starts WSL). Set `TICKET_PROGRESS_BASH` to
+  use another bash.exe.
+- On a test timeout, a Windows Job Object stops all the processes of the test.
+- The hook command uses the full path of Python with forward slashes. It works in Git Bash,
+  cmd and PowerShell.
+
+**Orca:** Orca runs Claude Code in a terminal, so the MCP server and the hook work the same as
+in a terminal. Each Orca worktree is a git root: the test runs and the locked tests use the
+worktree of the ticket. Subagents (reviewers and others) are part of the same Claude session.
+Two separate Claude sessions on one ticket can both move the stages; the strict order and the
+file lock still apply.
+
 ## MCP tools
 
 | Tool | Use in the do-ticket flow |
@@ -407,7 +480,11 @@ Open them with `gnome-extensions prefs ticket-progress@alonlot.github.io`.
 
 ```bash
 python3 -m unittest discover -s mcp -v
+QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tray -v   # the tray app (needs PySide6)
 ```
+
+CI (`.github/workflows/ci.yml`) runs the MCP and tray tests on Ubuntu and on Windows, runs
+`install.ps1` and the hook command on Windows, and builds `TicketProgress.exe`.
 
 ```bash
 python3 -m unittest discover -s marketplace -v   # the marketplace server
@@ -445,6 +522,12 @@ and the T3 Code link (from the environment, from a parent process, dev builds, a
   save wins. Changes to different files do not conflict.
 - The front matter reader is a small part of YAML (see the reference). Anchors and nested
   objects are not supported.
+- The tray app was tested with the real Qt widgets in an offscreen screen on Linux and on the
+  Windows CI runner, and with a real SSH tunnel to a local SSH server (connect, a killed tunnel,
+  reconnect, an answer that reaches the other host). It was not tested on a Windows desktop
+  with a real tray and real notifications, or with T3 Code or Orca SSH remotes.
+- The tray app shows the tickets and answers questions. The flow editor and the marketplace
+  are only in the Linux GTK app.
 - The flows folder is for one user. Flows in a project folder (for example
   `<repo>/.claude/flows`, shared with git) are not supported yet.
 - Skill discovery reads only the folders in the list above. Skills that Claude Code finds

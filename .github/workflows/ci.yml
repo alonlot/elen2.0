@@ -61,7 +61,10 @@ jobs:
           git config --global user.email "ci@example.invalid"
       - name: Tests (with a screenshot of the window)
         shell: bash
-        run: TRAY_SCREENSHOT="$RUNNER_TEMP/tray-${{ runner.os }}.png" python -m unittest discover -s tray -v
+        run: |
+          # The offscreen platform on Windows finds no fonts by itself.
+          if [ "$RUNNER_OS" = "Windows" ]; then export QT_QPA_FONTDIR='C:\Windows\Fonts'; fi
+          TRAY_SCREENSHOT="$RUNNER_TEMP/tray-${{ runner.os }}.png" python -m unittest discover -s tray -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -95,7 +98,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "hook command failed" }
           Write-Host "Hook output: '$out' (empty = allowed)"
           if (-not (Test-Path (Join-Path $env:LOCALAPPDATA "ticket-progress\tray\ticket_progress_tray.py"))) { throw "tray not installed" }
-          python -c "import PySide6; print('PySide6', PySide6.__version__)"
+          py -3 -c "import PySide6; print('PySide6', PySide6.__version__)"  # the Python that install.ps1 chose
       - name: uninstall.ps1
         shell: pwsh
         run: |
