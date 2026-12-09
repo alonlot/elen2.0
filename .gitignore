@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 gnome-extension/*/schemas/gschemas.compiled
+build/
+dist/
+*.spec
