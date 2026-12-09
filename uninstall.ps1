@@ -1,4 +1,4 @@
-# Remove Ticket Progress on Windows (server, hook, tray app, shortcuts). The ticket state in
+# Remove Ticket Progress on Windows (server, hook, the Flow app, shortcuts). The ticket state in
 # %LOCALAPPDATA%\ticket-progress\state and your flows in %APPDATA%\ticket-progress stay.
 $ErrorActionPreference = "Continue"
 $Dest = Join-Path $env:LOCALAPPDATA "ticket-progress"
@@ -14,6 +14,8 @@ if (Test-Path $Mcp) {
 }
 if (Get-Command claude -ErrorAction SilentlyContinue) { & claude mcp remove --scope user ticket-progress 2>$null | Out-Null }
 foreach ($path in @(
+        (Join-Path ([Environment]::GetFolderPath("Programs")) "Flow.lnk"),
+        (Join-Path ([Environment]::GetFolderPath("Startup")) "Flow.lnk"),
         (Join-Path ([Environment]::GetFolderPath("Programs")) "Ticket Progress.lnk"),
         (Join-Path ([Environment]::GetFolderPath("Startup")) "Ticket Progress.lnk"))) {
     Remove-Item -Force -ErrorAction SilentlyContinue $path

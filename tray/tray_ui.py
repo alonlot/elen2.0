@@ -1,4 +1,4 @@
-"""Ticket Progress tray app: the main window (theme, ticket cards, stage timeline, question card)."""
+"""Flow (the tray app): the main window (theme, ticket cards, stage timeline, question card)."""
 
 from __future__ import annotations
 
@@ -394,7 +394,7 @@ class MainWindow(QMainWindow):
     def __init__(self, app, icon):
         super().__init__()
         self.app = app
-        self.setWindowTitle("Ticket Progress")
+        self.setWindowTitle("Flow")
         self.setWindowIcon(icon)
         self.resize(1180, 800)
         self.setMinimumSize(760, 520)
@@ -411,7 +411,7 @@ class MainWindow(QMainWindow):
         sl.setContentsMargins(16, 16, 12, 12)
         sl.setSpacing(12)
         head = QHBoxLayout()
-        head.addWidget(label("Ticket Progress", "appTitle"))
+        head.addWidget(label("Flow", "appTitle"))
         head.addStretch(1)
         hosts = QPushButton("Hosts")
         hosts.setObjectName("flat")

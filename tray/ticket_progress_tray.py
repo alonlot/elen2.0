@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ticket Progress: a native tray app (Qt) for Windows and Linux.
+"""Flow: a native tray app (Qt) for Windows and Linux.
 
 It shows the tickets of this PC and of Linux PCs over SSH, tells you when a question or a
 human gate waits, and sends your answers and messages to the agent.
@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tray_core as core  # noqa: E402
 from tray_ui import MainWindow, apply_theme  # noqa: E402
 
-APP_NAME = "Ticket Progress"
+APP_NAME = "Flow"
 INSTANCE_KEY = "ticket-progress-tray"
 
 

@@ -1,4 +1,4 @@
-"""Ticket Progress tray app: the logic without the UI (hosts file, SSH tunnel, API client).
+"""Flow (the tray app): the logic without the UI (hosts file, SSH tunnel, API client).
 
 The app shows the tickets of many hosts: this PC ("local") and Linux PCs over SSH ("ssh").
 On each host, "ticket_progress_mcp.py api" serves a JSON API on 127.0.0.1 only. For an SSH

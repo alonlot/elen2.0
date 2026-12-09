@@ -8,7 +8,7 @@ into one codebase. There is no long-lived Windows copy.
 | Topic | Decision |
 |---|---|
 | Where Claude runs | Both. Natively on Windows, or on a Linux PC that T3 Code or Orca start through their built-in SSH remote. |
-| Windows UI | A native tray app (Qt, PySide6). Not a web page. |
+| Windows UI | A native tray app named **Flow** (Qt, PySide6). Not a web page. |
 | Linux UI | Keep the GNOME panel and the GTK app as they are. The Qt app also runs on Linux. |
 | Transport | Each host runs a JSON API service on 127.0.0.1 only. The app reaches a Linux host through an SSH tunnel that it opens itself. |
 | Service | Linux: a systemd user service (`ticket-progress-api`). Windows: the app starts the local service. |
@@ -21,7 +21,7 @@ into one codebase. There is no long-lived Windows copy.
 ```
 Windows PC                                         Linux PC
 +------------------------------+                    +----------------------------------+
-| Ticket Progress app (Qt)     |   ssh -N -L        | ticket_progress_mcp.py api       |
+| Flow app (Qt)                |   ssh -N -L        | ticket_progress_mcp.py api       |
 |  - tray icon, count, toasts  |==================> |  127.0.0.1:47120, token, events  |
 |  - tickets of all hosts      |                    |                                  |
 |  - answers, gates, messages  |                    | T3 server / Orca remote (SSH)    |
@@ -67,7 +67,7 @@ the API service writes the same inbox files as the GTK app.
   (Server-Sent Events: "changed" when a ticket or inbox file changes, polled every 0.5 s),
   `POST /api/tickets/{id}/answer`, `POST /api/tickets/{id}/message`.
 
-## 5. The app (`tray/`)
+## 5. The Flow app (`tray/`)
 
 - `tray_core.py`: hosts file, SSH commands, API client, notification rules. No Qt.
 - `tray_ui.py`: theme (light and dark, follows the system), ticket cards, stage timeline,
@@ -81,7 +81,7 @@ the API service writes the same inbox files as the GTK app.
   it connects again after 1 s, then up to 30 s. `--` before the target stops option injection.
 - **Local host:** if no service answers on the port, the app starts `api` as a child process.
 - **Install:** `install.ps1` (pip PySide6-Essentials, Start menu and login shortcuts with
-  pythonw). CI also builds a one-file `TicketProgress.exe` with PyInstaller.
+  pythonw). CI also builds a one-file `Flow.exe` with PyInstaller.
 
 ## 6. Linux install
 
