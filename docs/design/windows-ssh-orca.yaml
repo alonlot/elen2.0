@@ -19,12 +19,13 @@ files:
               WindowsJob, start_job, kill_tree, python_command, script_arg, hook_command,
               is_our_hook, utf8_stdio]
     api: [api_token_path, api_token, api_port, ticket_files, ticket_summary, api_tickets,
-          api_state_mark, api_answer, api_message, write_inbox, make_api_server, cmd_api]
+          api_state_mark, make_api_server, cmd_api]
+    native_answers: [ask_native_text, ask_answers, native_answer, write_inbox, HOOK_MATCHERS]
     cli: [api, token, hook-command]
   tray/tray_core.py: [config_dir, hosts_path, load_hosts, save_hosts, clean_host, ssh_binary,
                       ssh_token_command, ssh_tunnel_command, local_command, free_port, run_text,
-                      ApiClient, waiting_items, new_waiting, notification_text]
-  tray/tray_ui.py: [apply_theme, TicketCard, OptionButton, StageTimeline, StatusDot, MainWindow]
+                      ApiClient, waiting_items, new_waiting, notification_text, t3_link, t3_web_link]
+  tray/tray_ui.py: [apply_theme, open_link, TicketCard, ChoiceRow, StageTimeline, StatusDot, MainWindow]
   tray/ticket_progress_tray.py: [HostConnection, app_icon, HostsDialog, TrayApp, main]
   tray/test_tray.py: [CoreTest, QtAppTest]
   install.ps1 / uninstall.ps1: Windows install (server, hook, PySide6, shortcuts)
@@ -36,17 +37,23 @@ api:  # each request: "Authorization: Bearer <token>"; no Origin header; Host 12
   - GET  /api/tickets
   - GET  /api/tickets/{id}
   - GET  /api/events                  # SSE, file polling 500 ms
-  - POST /api/tickets/{id}/answer     # writes the inbox (same as the GTK app)
-  - POST /api/tickets/{id}/message
+  - POST/PUT/PATCH/DELETE -> 405     # read-only: the human decides in T3 Code / Orca
 
 flow_of_ssh_mode:
   - T3 Code / Orca on Windows open an SSH remote to the Linux PC
   - they start claude on Linux; MCP server + hook run on Linux; state on Linux
   - systemd user service on Linux serves 127.0.0.1:47120
   - app on Windows: ssh <target> python3 <mcp> token; ssh -N -L <free>:127.0.0.1:47120 <target>
-  - events -> Windows notification; click -> ticket -> answer -> POST -> inbox -> agent reads it
+  - events -> Windows notification; click -> T3 Code thread (or the ticket in Flow)
 
-not_tested: [real Windows desktop tray and notifications, T3/Orca SSH remotes, Orca SSH worktrees]
+decisions:  # native to T3 Code / Orca, none in the apps
+  - ticket_ask / gate waiting -> result says: ask with AskUserQuestion, do not fill answers
+  - PreToolUse: AskUserQuestion with answers filled in -> deny (session has an open ticket)
+  - PostToolUse (matcher AskUserQuestion): answer -> inbox (via "ask") -> ticket_wait_answer
+  - UserPromptSubmit: chat reply -> inbox (via "chat")
+
+not_tested: [real Windows desktop tray and notifications, T3/Orca SSH remotes, Orca SSH worktrees,
+             AskUserQuestion PostToolUse payload from a real Claude Code]
 open_questions:
   - move the flow editor and the marketplace to the Qt app
   - port per user on a shared Linux PC

@@ -12,7 +12,7 @@ import {
     statusIconName, statusOf, stepIconName, stepStatus, steps, str,
 } from './model.js';
 import {TicketStore, defaultStateDir} from './store.js';
-import {openQuestion, pendingCount, sendToAgent} from './inbox.js';
+import {openQuestion} from './inbox.js';
 import {openThread, threadOf} from './t3.js';
 import {gicon, hbox, img, lbl} from './ui.js';
 
@@ -50,8 +50,6 @@ progressbar.tp-progress trough { min-height: 8px; border-radius: 4px; }
 .tp-ask { border-radius: 12px; padding: 12px 14px; background: alpha(${STATUS_HEX.waiting}, 0.13);
   border-left: 5px solid ${STATUS_HEX.waiting}; }
 .tp-ask-title { font-weight: bold; font-size: 0.85em; color: ${STATUS_HEX.waiting}; }
-.tp-choice { padding: 6px 12px; }
-.tp-choice.recommended { box-shadow: inset 0 0 0 2px ${STATUS_HEX.done}; }
 .tp-reco { font-size: 0.7em; font-weight: bold; color: ${STATUS_HEX.done}; }
 progressbar.tp-progress progress { min-height: 8px; border-radius: 4px; background: ${STATUS_HEX.done}; }
 `;
@@ -491,54 +489,34 @@ class TicketWindow extends Adw.ApplicationWindow {
         return group;
     }
 
-    // ---- questions from Claude, and messages to Claude ----
-    // The bar is built once and is not rebuilt with the page, so the text that you type stays.
+    // ---- the open question of Claude (read-only) ----
+    // The human answers in T3 Code or Orca: their own question UI, or a reply in the chat.
+    // The app only shows the question and opens the thread.
     _buildAskBar() {
         this._askBar = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 10,
             margin_top: 10, margin_bottom: 12, margin_start: 12, margin_end: 12});
         this._askCard = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8});
-        this._askEntry = new Gtk.Entry({hexpand: true});
-        this._askEntry.connect('activate', () => this._sendAsk());
-        this._askSend = new Gtk.Button({child: hbox(6, img('upload', 'white', 16), lbl('Send')),
-            css_classes: ['suggested-action'], tooltip_text: 'Send to Claude (Enter)'});
-        this._askSend.connect('clicked', () => this._sendAsk());
-        this._askPending = lbl('', ['dim-label', 'caption'], {wrap: true});
         this._askBar.append(this._askCard);
-        this._askBar.append(hbox(8, this._askEntry, this._askSend));
-        this._askBar.append(this._askPending);
         const clamp = new Adw.Clamp({maximum_size: 860, child: this._askBar, css_classes: ['tp-askbar']});
         this._askClamp = clamp;
         return clamp;
     }
 
     _syncAskBar(ticket) {
-        this._askTicket = ticket;
-        const show = !!ticket && ticket.status !== 'done';
-        this._askClamp.visible = show;
-        if (!show)
-            return;
-        const q = openQuestion(ticket);
-        const key = `${ticket.id}:${q?.id ?? ''}`;
+        const q = ticket && ticket.status !== 'done' ? openQuestion(ticket) : null;
+        this._askClamp.visible = !!q;
+        const thread = q ? threadOf(ticket) : null;
+        const key = q ? `${ticket.id}:${q.id}:${thread?.threadId ?? ''}` : '';
         if (key !== this._askKey) {
             this._askKey = key;
-            this._askChosen = new Set();
-            this._fillAskCard(q);
-            const step = steps(ticket).find(x => x.n === ticket.current_step);
-            this._askEntry.placeholder_text = q
-                ? (q.choices?.length ? 'Your own answer, or a note to your choice…' : 'Your answer…')
-                : `Message to Claude for ${step ? `stage ${int(step.n)}, ${str(step.name)}` : 'this ticket'}…`;
+            this._fillAskCard(q, thread);
         }
-        const n = pendingCount(this._stateDir, ticket.id);
-        this._askPending.label = n
-            ? `${n} not read by Claude yet. Claude reads them at its next ticket tool call.`
-            : (q ? '' : 'Claude gets your message at its next ticket tool call (an answer cannot stop it in the middle).');
     }
 
-    _fillAskCard(q) {
+    _fillAskCard(q, thread) {
         let child;
         while ((child = this._askCard.get_first_child()))
             this._askCard.remove(child);
-        this._askCard.visible = !!q;
         if (!q)
             return;
         const card = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8, css_classes: ['tp-ask']});
@@ -546,62 +524,27 @@ class TicketWindow extends Adw.ApplicationWindow {
             lbl(q.gate ? 'APPROVAL NEEDED' : 'CLAUDE ASKS', ['tp-ask-title'])));
         card.append(lbl(str(q.text), [], {wrap: true, selectable: true}));
         const choices = Array.isArray(q.choices) ? q.choices.filter(c => typeof c?.label === 'string') : [];
-        if (choices.length) {
-            // Rows of max 3 buttons. (A FlowBox with wrapped labels asks for too much height.)
-            const flow = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 8});
-            let line = null;
-            for (const [i, c] of choices.entries()) {
-                if (i % 3 === 0) {
-                    line = new Gtk.Box({spacing: 8, homogeneous: true});
-                    flow.append(line);
-                }
-                const texts = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 2});
-                const title = hbox(6, lbl(c.label, ['heading']));
-                if (c.label === q.recommended)
-                    title.append(lbl('RECOMMENDED', ['tp-reco']));
-                texts.append(title);
-                if (c.description)
-                    texts.append(lbl(c.description, ['caption', 'dim-label'], {wrap: true}));
-                const cls = ['tp-choice', ...(c.label === q.recommended ? ['recommended'] : [])];
-                if (q.multi) {
-                    const b = new Gtk.ToggleButton({child: texts, css_classes: cls});
-                    b.connect('toggled', () => (b.active ? this._askChosen.add(c.label) : this._askChosen.delete(c.label)));
-                    line.append(b);
-                } else {
-                    const b = new Gtk.Button({child: texts, css_classes: cls,
-                        tooltip_text: 'Send this answer (with the text in the field, if any)'});
-                    b.connect('clicked', () => this._sendAsk([c.label]));
-                    line.append(b);
-                }
-            }
-            card.append(flow);
-            if (q.multi)
-                card.append(lbl('Select one or more, then Send.', ['caption', 'dim-label']));
+        for (const c of choices) {
+            const line = hbox(6, img('info', 'muted', 10), lbl(c.label, ['heading']));
+            if (c.label === q.recommended)
+                line.append(lbl('RECOMMENDED', ['tp-reco']));
+            if (c.description)
+                line.append(lbl(c.description, ['caption', 'dim-label'], {wrap: true, hexpand: true}));
+            card.append(line);
         }
+        const open = new Gtk.Button({child: hbox(6, img('thread', 'white', 16), lbl('Answer in T3 Code')),
+            css_classes: ['suggested-action'], halign: Gtk.Align.START, visible: !!thread,
+            tooltip_text: 'Open the thread of this ticket. You answer there.'});
+        open.connect('clicked', () => {
+            const err = openThread(this, thread);
+            if (err)
+                this._toasts.add_toast(new Adw.Toast({title: err, timeout: 6}));
+        });
+        card.append(hbox(10, open, lbl(thread
+            ? 'You answer in T3 Code or Orca, in the question of Claude or in the chat.'
+            : 'You answer in the Claude Code session of this ticket (T3 Code or Orca), in the question of Claude or in the chat.',
+        ['caption', 'dim-label'], {wrap: true, hexpand: true})));
         this._askCard.append(card);
-    }
-
-    _sendAsk(chosen = null) {
-        const ticket = this._askTicket;
-        if (!ticket)
-            return;
-        const q = openQuestion(ticket);
-        const text = this._askEntry.text.trim();
-        const choices = chosen ?? (q?.multi ? [...this._askChosen] : []);
-        if (!text && !choices.length)
-            return;
-        try {
-            if (q)
-                sendToAgent(this._stateDir, ticket.id, {kind: 'answer', question: q.id, choices, text});
-            else
-                sendToAgent(this._stateDir, ticket.id, {kind: 'message', text, stage: int(ticket.current_step) || null});
-        } catch (e) {
-            this._toasts.add_toast(new Adw.Toast({title: `Cannot send: ${e.message}`, timeout: 6}));
-            return;
-        }
-        this._askEntry.text = '';
-        this._toasts.add_toast(new Adw.Toast({title: q ? 'Answer sent to Claude' : 'Message sent to Claude', timeout: 3}));
-        this._syncAskBar(ticket);
     }
 
     // The questions of Claude and the messages of the human, newest first.
@@ -623,7 +566,7 @@ class TicketWindow extends Adw.ApplicationWindow {
             let row;
             if (it.q) {
                 const a = it.q.answer;
-                const answer = !a ? 'Open: answer below.'
+                const answer = !a ? 'Open: answer in T3 Code or Orca.'
                     : a.skipped ? 'Closed without an answer here.'
                         : `You: ${[...(a.choices ?? []), a.text].filter(Boolean).join(' · ')}`;
                 row = new Adw.ActionRow({title: GLib.markup_escape_text(str(it.q.text), -1),

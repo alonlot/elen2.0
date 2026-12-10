@@ -791,6 +791,63 @@ class HookTest(Base):
         self.assertFalse(self.denied("Edit"))
         self.assertEqual(self.hook(prompt="thanks"), "")  # no open question: nothing to do
 
+    def post_ask(self, tool_input, tool_response=None, session="sess-1"):
+        out = tp.hook_decision({"hook_event_name": "PostToolUse", "session_id": session,
+                                "tool_name": "AskUserQuestion", "tool_input": tool_input,
+                                "tool_response": tool_response})
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    def gate(self):
+        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
+        for n in range(1, gate):
+            self.ok("ticket_step", step=n, status="active")
+            self.ok("ticket_step", step=n, status="done")
+        return gate, self.ok("ticket_step", step=gate, status="waiting", note="Approve the plan?")
+
+    def test_the_gate_is_answered_in_the_native_question(self):
+        gate, text = self.gate()
+        # The result tells Claude to ask in T3 Code / Orca, not in an app.
+        self.assertIn("AskUserQuestion", text)
+        self.assertIn("'Approve', 'Request changes'", text)
+        self.assertNotIn("app", text.replace("Approve", ""))
+        q = self.state()["questions"][-1]
+        # Claude must not answer its own question.
+        out = self.hook("AskUserQuestion", questions=[{"question": q["text"]}], answers={q["text"]: "Approve"})
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertFalse(self.denied("AskUserQuestion", questions=[{"question": q["text"]}]))
+        # The human clicks in the T3 / Orca question UI: the hook saves it.
+        ctx = self.post_ask({"questions": [{"question": q["text"], "options": [{"label": "Approve"}]}],
+                             "answers": {q["text"]: "Approve"}})
+        self.assertIn("ticket_wait_answer", ctx)
+        self.assertIn("Choice: Approve", self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0))
+        self.assertEqual(self.state()["questions"][-1]["answer"]["via"], "ask")
+        self.ok("ticket_step", step=gate, status="done")
+        # No open question: the hook does nothing.
+        self.assertEqual(self.post_ask({"questions": [{"question": "x"}], "answers": {"x": "y"}}), "")
+
+    def test_native_answer_forms(self):
+        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        self.ok("ticket_step", step=1, status="active")
+        text = self.ok("ticket_ask", question="Which UARTs?", choices=["UART1", "UART2", "UART3"], multi=True)
+        self.assertIn("AskUserQuestion", text)
+        self.assertIn("No answer yet to q1", text)
+        # Another session has no ticket: nothing is saved.
+        self.assertEqual(self.post_ask({"answers": {"Which UARTs?": "UART1"}}, session="other"), "")
+        # The answers only in the tool result text; several choices.
+        self.assertTrue(self.post_ask({"questions": [{"question": "Which UARTs?"}]},
+                                      'User has answered your questions: "Which UARTs?"="uart1, UART3". '
+                                      "You can now continue with the user's answers in mind."))
+        self.assertIn("Choice: UART1, UART3", self.ok("ticket_wait_answer", question_id="q1", wait_seconds=0))
+        # Own text ("Other") and notes become the text of the answer.
+        self.ok("ticket_ask", question="Baud rate?", choices=["9600", "115200"])
+        self.assertTrue(self.post_ask({"questions": [{"question": "A different text"}],
+                                       "annotations": {"A different text": {"notes": "test on the bench"}}},
+                                      {"answers": {"A different text": "230400"}}))
+        out = self.ok("ticket_wait_answer", question_id="q2", wait_seconds=0)
+        self.assertIn("230400", out)
+        self.assertIn("test on the bench", out)
+
     def test_stages_go_in_order(self):
         self.hook("mcp__ticket-progress__ticket_start", ticket_id="T-1")
         text, err = self.call("ticket_step", step=2, status="active")
@@ -844,6 +901,7 @@ class HookTest(Base):
         self.assertTrue(tp.is_our_hook(pre[1]["hooks"][0]["command"]))
         self.assertEqual(pre[1]["hooks"][0]["command"], tp.hook_command())
         self.assertEqual(len(data["hooks"]["UserPromptSubmit"]), 1)
+        self.assertEqual(data["hooks"]["PostToolUse"][0]["matcher"], "AskUserQuestion")
         self.assertTrue((path.parent / "settings.json.before-ticket-progress").exists())
         tp.set_hooks(path, False)
         self.assertEqual(json.loads(path.read_text()), {"model": "x", "hooks": {"PreToolUse": [mine]}})
@@ -1129,33 +1187,28 @@ class ApiTest(Base):
         self.assertEqual(self.req("/api/tickets", method="OPTIONS", token=False,
                                   headers={"Origin": "https://evil.example"})[0], 403)
 
-    def test_answer_goes_to_the_inbox(self):
+    def test_api_is_read_only(self):
+        # The human decides in T3 Code or Orca, never in the app.
         self.ok("ticket_step", step=1, status="active")
-        self.ok("ticket_ask", question="Which UART?", choices=["UART1", "UART2"], wait_seconds=0)
+        self.ok("ticket_ask", question="Which UART?", choices=["UART1", "UART2"])
         code, data, _ = self.req("/api/tickets/T-1")
         self.assertEqual(code, 200)
         self.assertEqual(data["ticket"]["questions"][-1]["id"], "q1")
-        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART9"]})[0], 409)
-        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART1", "UART2"]})[0], 409)
-        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q9", "text": "x"})[0], 409)
-        self.assertEqual(self.req("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART2"], "text": "the fast one"})[0], 200)
-        self.assertEqual(self.req("/api/tickets/T-1")[1]["pending"], 1)
-        text, _ = self.call("ticket_wait_answer", question_id="q1", wait_seconds=0)
-        self.assertIn("UART2", text)
-        self.assertIn("the fast one", text)
+        for path, body in (("/api/tickets/T-1/answer", {"question": "q1", "choices": ["UART2"]}),
+                           ("/api/tickets/T-1/message", {"text": "use DMA"})):
+            self.assertEqual(self.req(path, body)[0], 405)
+            self.assertEqual(self.req(path, body, method="PUT")[0], 405)
+        self.assertEqual(self.req("/api/tickets/T-1/answer", {"x": 1}, token=False)[0], 401)
+        self.assertFalse(list(self.dir.glob(".T-1.inbox/*.json")))
+        self.assertIsNone(self.state()["questions"][-1].get("answer"))
 
-    def test_gate_decision_and_message(self):
-        self.ok("ticket_step", step=1, status="active")
-        self.assertEqual(self.req("/api/tickets/T-1/message", {"text": "use DMA", "stage": 1})[0], 200)
-        text = self.ok("ticket_messages")
-        self.assertIn("use DMA", text)
-        self.assertEqual(self.req("/api/tickets/T-9/message", {"text": "x"})[0], 409)
-        self.assertEqual(self.req("/api/tickets/..%2Fx/message", {"text": "x"})[0], 404)
-
-    def test_body_rules(self):
-        self.assertEqual(self.req("/api/tickets/T-1/message", body=None, method="POST")[0], 415)
-        big = {"text": "x" * (tp.API_MAX_BODY + 10)}
-        self.assertEqual(self.req("/api/tickets/T-1/message", big)[0], 413)
+    def test_summary_has_the_t3_thread(self):
+        self.assertIsNone(self.req("/api/tickets")[1]["tickets"][0]["t3"])
+        t = self.state()
+        t["t3"] = {"thread_id": "th-1", "environment_id": "env-1", "scheme": "t3code"}
+        (self.dir / "T-1.json").write_text(json.dumps(t))
+        self.assertEqual(self.req("/api/tickets")[1]["tickets"][0]["t3"],
+                         {"thread_id": "th-1", "environment_id": "env-1", "scheme": "t3code"})
 
     def test_events_tell_about_a_change(self):
         import http.client

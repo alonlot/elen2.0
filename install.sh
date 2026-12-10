@@ -142,8 +142,9 @@ Next steps:
     cp -r $REPO/skills/{lock-test,risk-tier,grill-the-plan} <your repo>/.claude/skills/
     Risk rules: cp $REPO/skills/risk-tier/risk-tiers.example <your repo>/.claude/risk-tiers
     (change the paths, and protect the file with CODEOWNERS)
- 5. The gate hook: while Claude waits for your answer or approval, Claude Code refuses
-    its edits and commands. A reply in the chat is also an answer. See README.md.
+ 5. The hooks: Claude asks you with its question tool in T3 Code or Orca, and your choice
+    (or a reply in the chat) is the answer. While Claude waits for it, Claude Code refuses
+    its edits and commands. See README.md.
     T3 Code with its own Claude home does not read ~/.claude: add the hook to the project:
     python3 $MCP install-hook <your repo>/.claude/settings.json
  6. To stop the permission prompt for each tool call, add this rule to the

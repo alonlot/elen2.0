@@ -349,18 +349,23 @@ class TicketIndicator extends PanelMenu.Button {
             text);
         if (!q)
             return banner;
-        // The answer is given in the app: it has the choice buttons and the text field.
+        // The human answers in T3 Code or Orca (their own question UI, or a chat reply), not here.
         const box = new St.BoxLayout({vertical: true, style_class: 'tp-ask-box'});
         box.add_child(banner);
+        const thread = t3Thread(ticket);
+        if (!thread) {
+            box.add_child(label('Answer in the Claude Code session of this ticket (T3 Code or Orca).', 'tp-step-note', true));
+            return box;
+        }
         const answer = new St.Button({
             style_class: 'tp-link answer',
             can_focus: true,
             x_align: Clutter.ActorAlign.END,
-            child: row('tp-link-box', icon('thread', 'white', 14), label('Answer in app', 'tp-link-label')),
+            child: row('tp-link-box', icon('thread', 'white', 14), label('Answer in T3 Code', 'tp-link-label')),
         });
         answer.connect('clicked', () => {
             this.menu.close();
-            this._actions.openApp(ticket.id);
+            this._actions.openT3(thread);
         });
         box.add_child(answer);
         return box;

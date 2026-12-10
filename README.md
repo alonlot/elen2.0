@@ -335,8 +335,10 @@ What Flow does:
 
 - One list of the tickets of all hosts, with the stage and a progress bar.
 - A notification and a red count on the tray icon when a question or a gate waits for you.
-- Answer a question or approve a gate, send a message to the agent, see the stages, the test
-  runs of the server and the log.
+- See the open question or gate (read-only), the stages, the test runs of the server and the
+  log. **Flow does not decide anything**: you answer and approve in T3 Code or Orca. The
+  "Answer in T3 Code" button and a click on the notification open the T3 Code thread of the
+  ticket (when the ticket has one). The API is read-only: it refuses POST.
 - Light and dark mode (it follows Windows). Closing the window keeps the app in the tray.
 - A host that does not answer shows the error, and the app connects again (1 s to 30 s).
 
@@ -376,8 +378,8 @@ file lock still apply.
 | `ticket_review_round` | The verifier counts of one review round, and the blocking findings that stay open. |
 | `ticket_ci` | The draft MR link, the pipeline status, the CI fix pushes and the flaky jobs. |
 | `ticket_needs_human` | Claude stopped and needs you. Red banner and a notification. |
-| `ticket_ask` | A question to you with choice buttons and a recommended choice. The app shows it at the bottom of the ticket, with a text field. Waits up to `wait_seconds` (max 600) for your answer. |
-| `ticket_wait_answer` | Wait again for the answer to a question or to a human gate. |
+| `ticket_ask` | Records a question to you with choices and a recommended choice. Claude then asks it with AskUserQuestion in T3 Code or Orca. The apps only show it. |
+| `ticket_wait_answer` | Read the answer to a question or to a human gate into the ticket (`wait_seconds` 0 by default). |
 | `ticket_messages` | All the questions, answers and messages of a ticket. |
 | `ticket_log` | One line in the activity list. |
 | `ticket_run_tests` | The server runs the test command and records the result (exit code, output, code hash). The lock needs a failing run, "Tests pass" a passing run. |
@@ -385,20 +387,23 @@ file lock still apply.
 | `ticket_finish` | The ticket is handed over. Summary of what was done and what was not done. |
 | `ticket_get` | Read the saved state (or a list of all tickets). Use it to continue after a restart. |
 
-### Questions and messages in the app
+### Questions and gates: you answer in T3 Code or Orca
 
-Claude can ask you in the app, not only in the chat. This is for stages that need a long
-talk, for example the requirements interview, while Claude runs in a terminal or in T3 Code.
+You decide in the Claude Code session (T3 Code, Orca or a terminal), never in an app. The
+apps (Flow, the GNOME app, the panel) only show that a question waits, and open the thread.
 
-- `ticket_ask` puts the question in the ticket. The app shows it at the bottom of the
-  ticket page: the choices are buttons, the recommended choice has a green line, and the
-  text field takes your own answer. A click on a choice sends it.
+- `ticket_ask` records the question in the ticket. Then Claude asks the same question with
+  the **AskUserQuestion** tool: the question UI of T3 Code or Orca, with the choices.
 - A human gate (`ticket_step` with `waiting`) is a question too, with "Approve" and
-  "Request changes". You can approve in the chat or in the app.
-- When there is no question, the text field sends a message to Claude for the current
-  stage. Claude gets it at its next ticket tool call: every ticket tool adds the new
-  messages to its result. A message cannot stop Claude in the middle of a long command.
-- The panel shows the question and an "Answer in app" button.
+  "Request changes". Claude asks it with AskUserQuestion.
+- A `PostToolUse` hook on AskUserQuestion saves your choice (and your notes, or your own
+  text) as the answer of the open question of that session's ticket. A reply in the chat
+  (`UserPromptSubmit` hook) is also an answer.
+- Claude cannot answer its own question: the `PreToolUse` hook refuses AskUserQuestion with
+  answers filled in while a ticket of the session is open. A gate still needs your answer
+  on the server, and while a question waits the hook refuses edits and commands.
+- The panel and the apps show the question and an "Answer in T3 Code" button when the ticket
+  has a T3 Code thread.
 
 ### The stages go in order
 

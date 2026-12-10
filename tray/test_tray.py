@@ -89,7 +89,27 @@ class CoreTest(Env):
         self.assertEqual(sorted(core.new_waiting(before, now)), [("lab", "A-1", "q2"), ("lab", "A-2", "q1")])
         title, body = core.notification_text("lab", a[0])
         self.assertEqual(title, "A-1 on lab: Gate waits for you")
-        self.assertEqual(body, "Approve the plan?")
+        self.assertEqual(body, "Approve the plan?\nAnswer in T3 Code or Orca.")
+        a[0]["t3"] = {"thread_id": "th-1", "environment_id": "env-1", "scheme": "t3code"}
+        self.assertIn("Click to answer in T3 Code.", core.notification_text("lab", a[0])[1])
+
+    def test_t3_link(self):
+        self.assertEqual(core.t3_link({"thread_id": "thread:p1:6b1e", "environment_id": "env 1"}),
+                         "t3code://threads/env%201/thread%3Ap1%3A6b1e")
+        self.assertEqual(core.t3_link({"thread_id": "t", "environment_id": "e", "scheme": "t3code-dev"}),
+                         "t3code-dev://threads/e/t")
+        # Only the known schemes; no link without both IDs; no control characters.
+        self.assertEqual(core.t3_link({"thread_id": "t", "environment_id": "e", "scheme": "javascript"}),
+                         "t3code://threads/e/t")
+        for bad in (None, "x", {}, {"thread_id": "t"}, {"thread_id": "t\n", "environment_id": "e"},
+                    {"thread_id": 5, "environment_id": "e"}):
+            self.assertEqual(core.t3_link(bad), "", bad)
+        t3 = {"thread_id": "t", "environment_id": "e", "web_origin": "https://t3.example:3773"}
+        self.assertEqual(core.t3_web_link(t3), "https://t3.example:3773/e/t")
+        self.assertEqual(core.t3_web_link({**t3, "web_origin": "javascript:alert(1)"}), "")
+
+    def test_client_cannot_send(self):
+        self.assertFalse(hasattr(core.ApiClient, "post"))
 
     def test_api_client_against_the_server(self):
         self.call("ticket_start")
@@ -128,51 +148,60 @@ class QtAppTest(Env):
             time.sleep(0.02)
         return False
 
-    def test_app_shows_the_question_and_sends_the_answer(self):
+    def test_app_shows_the_question_read_only(self):
         import ticket_progress_tray as tray
         import tray_ui
+        from PySide6.QtWidgets import QAbstractButton, QLineEdit, QPlainTextEdit, QPushButton
         qapp = QApplication.instance() or QApplication([])
         tray_ui.apply_theme(qapp)
         self.call("ticket_start", title="UART DMA drops bytes at 921600 baud", branch="fix/T-1-uart-dma",
                   jira_url="https://jira.example.com/browse/T-1")
+        state = Path(os.environ["TICKET_PROGRESS_DIR"]) / "T-1.json"
+        t = json.loads(state.read_text())
+        t["t3"] = {"thread_id": "thread:p1:6b1e", "environment_id": "env-1", "scheme": "t3code"}
+        state.write_text(json.dumps(t))
         self.call("ticket_step", step=1, status="active")
         tp.call_tool("ticket_ask", {"ticket_id": "T-1", "question": "Which UART?", "choices": ["UART1", "UART2"],
-                                    "recommended": "UART2", "wait_seconds": 0})
+                                    "recommended": "UART2"})
         server = tp.make_api_server(0)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
         port = server.server_address[1]
         core.save_hosts([{"name": "This PC", "kind": "local", "port": port, "mcp": str(MCP),
                           "python": sys.executable, "start": False}])
+        opened = []
+        old_open, tray_ui.open_link = tray_ui.open_link, lambda link: opened.append(link) or True
         app = tray.TrayApp(qapp, show=True)
         try:
             self.assertTrue(self.wait_for(lambda: app.tickets.get("This PC")), app.status)
             self.assertEqual(list(app.waiting), [("This PC", "T-1", "q1")])
             self.assertTrue(self.wait_for(lambda: app.window.detail_data is not None))
             page = app.window.scroll.widget()
-            from PySide6.QtWidgets import QPlainTextEdit, QPushButton
-            import tray_ui
-            options = {b.property("label"): b for b in page.findChildren(tray_ui.OptionButton)}
-            self.assertEqual(set(options), {"UART1", "UART2"})
-            options["UART1"].click()
-            options["UART2"].click()  # one choice only: UART1 is not chosen now
-            self.assertFalse(options["UART1"].isChecked())
-            for b in options.values():  # each choice must be visible (a Windows run showed them with no height)
-                self.assertGreater(b.height(), 20, b.property("label"))
-                self.assertTrue(b.isVisible())
-            page.findChild(QPlainTextEdit, "answer-q1").setPlainText("the fast one")
+            # The question and its choices are shown, each one visible.
+            rows = page.findChildren(tray_ui.ChoiceRow)
+            self.assertEqual(len(rows), 2)
+            for r in rows:
+                self.assertGreater(r.height(), 10)  # a Windows run once showed choices with no height
+                self.assertTrue(r.isVisible())
+            # No way to decide in the app: no text field, no choice buttons, no send button.
+            self.assertFalse(page.findChildren(QLineEdit))
+            self.assertFalse([w for w in page.findChildren(QPlainTextEdit) if not w.isReadOnly()])
+            texts = {b.text() for b in page.findChildren(QAbstractButton)}
+            self.assertFalse({x for x in texts if "Send" in x or "Approve" in x})
             if os.environ.get("TRAY_SCREENSHOT"):
                 app.window.grab().save(os.environ["TRAY_SCREENSHOT"])
-            send = next(b for b in page.findChildren(QPushButton) if b.text() == "Send answer")
-            send.click()
-            box = Path(os.environ["TICKET_PROGRESS_DIR"]) / ".T-1.inbox"
-            self.assertTrue(self.wait_for(lambda: box.is_dir() and any(box.glob("*.json"))))
-            item = json.loads(next(box.glob("*.json")).read_text())
-            self.assertEqual((item["question"], item["choices"], item["text"]), ("q1", ["UART2"], "the fast one"))
+            # "Answer in T3 Code" opens the thread.
+            b = next(b for b in page.findChildren(QPushButton) if b.text() == "Answer in T3 Code")
+            b.click()
+            self.assertEqual(opened, ["t3code://threads/env-1/thread%3Ap1%3A6b1e"])
+            # The human answers in T3 Code: the hook of AskUserQuestion saves it. Nothing waits then.
+            tp.remember_session("s-1", "T-1")
+            tp.native_answer("s-1", {"questions": [{"question": "Which UART?"}],
+                                     "answers": {"Which UART?": "UART2"}}, None)
             text, _ = tp.call_tool("ticket_wait_answer", {"ticket_id": "T-1", "question_id": "q1", "wait_seconds": 0})
             self.assertIn("UART2", text)
-            # The answer is read: nothing waits any more.
             self.assertTrue(self.wait_for(lambda: not app.waiting))
         finally:
+            tray_ui.open_link = old_open
             for c in app.conns.values():
                 c.stop()
             app.window.hide()

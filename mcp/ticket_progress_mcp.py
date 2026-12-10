@@ -1218,9 +1218,7 @@ def tool_ticket_step(args: dict) -> str:
             t["current_step"] = n
             qid = add_question(t, note or f"Step {n} ({step['name']}) needs human approval.",
                                GATE_CHOICES, "Approve", gate=True)
-            extra = (f" The app and the panel show Approve and Request changes (question {qid}). "
-                     f"Call ticket_wait_answer with question_id {qid!r} to wait for the decision, "
-                     "or wait for the human in the chat.")
+            extra = f" Human gate (question {qid}). " + ask_native_text(t["questions"][-1])
         elif status in ("done", "failed"):
             step["finished"] = now()
             if step["started"] is None:
@@ -1357,7 +1355,9 @@ def tool_ticket_ci(args: dict) -> str:
 
 
 # ---- Questions and messages between the agent and the human ----
-# The agent writes a question into the ticket (ticket_ask). The app and the panel show it.
+# The agent writes a question into the ticket (ticket_ask). The apps and the panel show it (read-only).
+# The human answers in T3 Code or Orca: AskUserQuestion (PostToolUse hook) or a chat reply
+# (UserPromptSubmit hook). The hooks write the answer to the inbox; consume_inbox reads it.
 # The human's answers and messages are files in the hidden inbox folder of the ticket:
 #   <state dir>/.<ticket>.inbox/<time>-<random>.json
 #   {"kind": "answer", "question": "q3", "choices": ["Approve"], "text": "...", "at": ...}
@@ -1367,9 +1367,9 @@ def tool_ticket_ci(args: dict) -> str:
 MAX_CHOICES = 8
 MAX_QUESTIONS = 50
 MAX_MESSAGES = 100
-DEFAULT_WAIT = 240
+DEFAULT_WAIT = 0  # the human answers in T3 Code / Orca (AskUserQuestion) or in the chat
 GATE_CHOICES = [{"label": "Approve", "description": "Go on to the next stage."},
-                {"label": "Request changes", "description": "Change the result first. Say what in the text."}]
+                {"label": "Request changes", "description": "Change the result first. Say what in the notes or in the chat."}]
 
 
 def inbox_dir(ticket_id: str) -> Path:
@@ -1416,8 +1416,8 @@ def consume_inbox(t: dict, ticket_id: str) -> list[dict]:
                     text = ""
             if not chosen and not text:
                 continue
-            q["answer"] = {"choices": chosen, "text": text, "at": now(),
-                           "via": "chat" if item.get("via") == "chat" else "app"}
+            via = item.get("via") if item.get("via") in ("chat", "ask") else "app"
+            q["answer"] = {"choices": chosen, "text": text, "at": now(), "via": via}
             att = t.get("attention") or {}
             if att.get("question") == q["id"]:
                 t["attention"] = None
@@ -1439,7 +1439,7 @@ def consume_inbox(t: dict, ticket_id: str) -> list[dict]:
 def messages_text(msgs: list[dict]) -> str:
     if not msgs:
         return ""
-    lines = ["", "MESSAGES FROM THE HUMAN (sent in the Ticket Progress app; read them and act on them now):"]
+    lines = ["", "MESSAGES FROM THE HUMAN (read them and act on them now):"]
     for m in msgs:
         lines.append(f"- {m['text']}")
     return "\n".join(lines)
@@ -1471,9 +1471,8 @@ def wait_for_answer(ticket_id: str, qid: str, wait: int) -> str:
         if answered:
             return answered + messages_text(got)
         if time.monotonic() >= deadline:
-            return (f"No answer yet to {qid}. The question stays open in the app and the panel. "
-                    f"Call ticket_wait_answer with question_id {qid!r} to wait again. You can also "
-                    "tell the human in the chat that the question is in the app." + messages_text(got))
+            q = next((x for x in read_ticket(ticket_id).get("questions", []) if x["id"] == qid), None) or {"id": qid, "text": ""}
+            return (f"No answer yet to {qid}. " + ask_native_text(q) + messages_text(got))
         time.sleep(1)
 
 
@@ -1507,10 +1506,21 @@ def open_gate(t: dict) -> dict | None:
     return q if q and q.get("gate") else None
 
 
+def ask_native_text(q: dict) -> str:
+    """How the agent asks the human in T3 Code or Orca: their own question UI (AskUserQuestion)."""
+    labels = [c["label"] for c in q.get("choices") or []]
+    opts = (f" with the options {', '.join(repr(x) for x in labels)}"
+            f"{' (multiSelect true)' if q.get('multi') else ''}") if labels else ""
+    rec = f" Put the recommended option {q['recommended']!r} first." if q.get("recommended") in labels else ""
+    return (f"Ask the human now with the AskUserQuestion tool: the question {q['text'][:300]!r}{opts}.{rec} "
+            "Do not fill in the answers yourself. A hook saves the choice of the human as the answer to "
+            f"{q['id']}. Then call ticket_wait_answer with question_id {q['id']!r} and wait_seconds 0. "
+            "A reply of the human in the chat also counts. If there is no answer, end your turn and wait.")
+
+
 def gate_wait_text(t: dict, q: dict) -> str:
     return (f"Ticket {t['id']} waits for the human: question {q['id']} ({q['text'][:160]!r}). "
-            "The human answers in the Ticket Progress app, in the panel, or in this chat. "
-            f"Call ticket_wait_answer with question_id {q['id']!r} to wait, or end your turn and wait.")
+            + ask_native_text(q))
 
 
 # ---- locked tests: the tests of the lock-test stage cannot change in the later stages ----
@@ -1797,7 +1807,7 @@ def check_gate_approved(t: dict, n: int) -> None:
             "then wait for the answer.")
     if "Request changes" in a.get("choices", []):
         raise ToolError(
-            f"The human asked for changes on step {n}: {a.get('text') or '(no text)'}. Set step {n} to active, "
+            f"The human asked for changes on step {n}: {a.get('text') or '(no text: ask the human in the chat what to change)'}. Set step {n} to active, "
             "do the changes, then ask for the approval again with status 'waiting'.")
 
 
@@ -2094,10 +2104,10 @@ TOOLS: list[dict] = [
     {
         "name": "ticket_ask",
         "description": (
-            "Ask the human a question in the Ticket Progress app and the GNOME panel, and wait "
-            "for the answer. Give choices when there are clear options, and your recommended "
-            "choice. The human can also write their own answer. Ask one question at a time. "
-            "If there is no answer in wait_seconds, the result says so: call ticket_wait_answer."),
+            "Record a question for the human in the ticket (the Flow app and the panel show that it "
+            "waits). Then ask it with the AskUserQuestion tool in T3 Code or Orca, as the result "
+            "says: a hook saves the choice of the human as the answer. Give choices when there are "
+            "clear options, and your recommended choice. Ask one question at a time."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2109,7 +2119,7 @@ TOOLS: list[dict] = [
                                 "required": ["label"]}},
                 "recommended": {"type": "string", "description": "The label of your recommended choice."},
                 "multi": {"type": "boolean", "description": "The human can select more than one choice."},
-                "wait_seconds": {"type": "integer", "description": "How long to wait, 0 to 600. Default 240."},
+                "wait_seconds": {"type": "integer", "description": "How long to wait, 0 to 600. Default 0."},
             },
             "required": ["ticket_id", "question"],
         },
@@ -2123,7 +2133,7 @@ TOOLS: list[dict] = [
             "properties": {
                 "ticket_id": TICKET_ID,
                 "question_id": {"type": "string", "description": "For example q3."},
-                "wait_seconds": {"type": "integer", "description": "0 to 600. Default 240."},
+                "wait_seconds": {"type": "integer", "description": "0 to 600. Default 0."},
             },
             "required": ["ticket_id", "question_id"],
         },
@@ -2550,6 +2560,14 @@ def hook_decision(data: dict) -> str:
             if isinstance(tid, str):
                 remember_session(session_id, tid)
             return ""
+        if tool == "AskUserQuestion" and (data.get("tool_input") or {}).get("answers"):
+            tid = session_ticket(session_id)
+            t = read_ticket(tid) if tid else None
+            if t and not t.get("finished"):
+                return json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": (
+                        "Do not fill in the answers of AskUserQuestion yourself: the human answers. "
+                        "Call AskUserQuestion again with the questions only.")}})
         if tool in HOOK_SAFE_TOOLS:
             return ""
         tid = session_ticket(session_id)
@@ -2573,6 +2591,8 @@ def hook_decision(data: dict) -> str:
             reason = f"You cannot use {tool} now. " + gate_wait_text(t, q)
         return json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
+    if event == "PostToolUse" and data.get("tool_name") == "AskUserQuestion":
+        return native_answer(session_id, data.get("tool_input") or {}, data.get("tool_response"))
     if event == "UserPromptSubmit":
         tid = session_ticket(session_id)
         t = read_ticket(tid) if tid else None
@@ -2587,7 +2607,58 @@ def hook_decision(data: dict) -> str:
     return ""
 
 
-HOOK_EVENTS = ("PreToolUse", "UserPromptSubmit")
+HOOK_EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit")
+HOOK_MATCHERS = {"PreToolUse": "*", "PostToolUse": "AskUserQuestion"}
+
+
+def ask_answers(tool_input: dict, tool_response: Any) -> dict[str, str]:
+    """{question text: answer} of an AskUserQuestion call. Claude Code puts the answers of the
+    human in the tool input ("answers"); the tool result also has them. Both forms are read."""
+    for src in (tool_input.get("answers"), tool_response.get("answers") if isinstance(tool_response, dict) else None):
+        if isinstance(src, dict) and src:
+            return {str(k): str(v) for k, v in src.items() if isinstance(v, (str, int, float))}
+    text = tool_response if isinstance(tool_response, str) else ""
+    if isinstance(tool_response, dict):
+        text = str(tool_response.get("result") or tool_response.get("content") or "")
+    elif isinstance(tool_response, list):
+        text = " ".join(str(x.get("text", "")) for x in tool_response if isinstance(x, dict))
+    return {m.group(1): m.group(2) for m in re.finditer(r'"([^"\n]{1,2000})"\s*=\s*"([^"\n]{0,4000})"', text)}
+
+
+def native_answer(session_id: str, tool_input: dict, tool_response: Any) -> str:
+    """PostToolUse of AskUserQuestion: the choice of the human in T3 Code or Orca becomes the answer
+    to the open question of the ticket of this session."""
+    tid = session_ticket(session_id)
+    t = read_ticket(tid) if tid else None
+    q = open_question(t) if t and not t.get("finished") else None
+    if not q:
+        return ""
+    answers = ask_answers(tool_input, tool_response)
+    if not answers:
+        return ""
+    norm = lambda x: re.sub(r"\s+", " ", str(x)).strip().lower()  # noqa: E731
+    key = next((k for k in answers if norm(k) == norm(q["text"])), None)
+    if key is None and len(answers) == 1:
+        key = next(iter(answers))
+    if key is None:
+        return ""
+    value = answers[key].strip()
+    labels = {c["label"].lower(): c["label"] for c in q.get("choices") or []}
+    parts = [x.strip() for x in value.split(",")] if q.get("multi") else [value]
+    chosen = [labels[x.lower()] for x in parts if x.lower() in labels]
+    if not chosen and value.lower() in labels:
+        chosen = [labels[value.lower()]]
+    text = "" if chosen else value
+    notes = (tool_input.get("annotations") or {}).get(key) if isinstance(tool_input.get("annotations"), dict) else None
+    if isinstance(notes, dict) and isinstance(notes.get("notes"), str) and notes["notes"].strip():
+        text = (text + "\n" + notes["notes"].strip()).strip()
+    if not chosen and not text:
+        return ""
+    write_inbox(tid, {"kind": "answer", "question": q["id"], "choices": chosen[: len(labels) if q.get("multi") else 1],
+                      "text": text[:4000], "via": "ask"})
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": (
+        f"Ticket Progress: the answer of the human is saved for question {q['id']} of ticket {tid}. "
+        f"Call ticket_wait_answer with question_id {q['id']!r} and wait_seconds 0 to read it into the ticket.")}})
 HOOK_MARK = "ticket_progress_mcp.py hook"
 HOOK_MARK_RE = re.compile(r"ticket_progress_mcp\.py[\"']? hook\b")
 
@@ -2636,7 +2707,8 @@ def set_hooks(settings_path: Path, install: bool) -> str:
             is_our_hook(str(h.get("command", ""))) for h in g.get("hooks", []) if isinstance(h, dict)))]
         if install:
             entry = {"type": "command", "timeout": 10, "command": hook_command()}
-            groups.append({"matcher": "*", "hooks": [entry]} if event == "PreToolUse" else {"hooks": [entry]})
+            groups.append({"matcher": HOOK_MATCHERS[event], "hooks": [entry]} if event in HOOK_MATCHERS
+                          else {"hooks": [entry]})
         if groups:
             hooks[event] = groups
         else:
@@ -2713,7 +2785,6 @@ def add_defaults() -> str:
 # through an SSH tunnel that the app opens.
 
 API_PORT_DEFAULT = 47120
-API_MAX_BODY = 64 * 1024
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "[::1]", "::1"}
 
 
@@ -2768,6 +2839,8 @@ def ticket_summary(t: dict) -> dict:
         "stage": steps[n - 1].get("name", "") if 0 < n <= len(steps) else "",
         "attention": t.get("attention"), "finished": t.get("finished"), "updated": t.get("updated"),
         "question": {k: q.get(k) for k in ("id", "text", "gate")} if q else None,
+        "t3": {k: (t.get("t3") or {}).get(k, "") for k in ("thread_id", "environment_id", "scheme")}
+        if (t.get("t3") or {}).get("thread_id") else None,
     }
 
 
@@ -2794,40 +2867,6 @@ def api_state_mark() -> tuple:
     except OSError:
         pass
     return tuple(sorted(mark))
-
-
-def api_answer(ticket_id: str, body: dict) -> dict:
-    """The human answers the open question (or the gate) of a ticket."""
-    t = read_ticket(ticket_id)
-    if t is None:
-        raise ToolError(f"No ticket {ticket_id}.")
-    qid = body.get("question")
-    q = _open_question(t, qid) if isinstance(qid, str) else None
-    if q is None:
-        raise ToolError("This question is not open any more. Load the ticket again.")
-    labels = [c["label"] for c in q["choices"]]
-    choices = body.get("choices") or []
-    if not isinstance(choices, list) or any(c not in labels for c in choices):
-        raise ToolError("Choose from the choices of the question.")
-    if len(choices) > (len(labels) if q.get("multi") else 1):
-        raise ToolError("This question takes one choice only.")
-    text = body.get("text") if isinstance(body.get("text"), str) else ""
-    if not choices and not text.strip():
-        raise ToolError("Choose an answer or write a text.")
-    write_inbox(ticket_id, {"kind": "answer", "question": q["id"], "choices": choices, "text": text[:4000],
-                            "via": "app"})
-    return {"ok": True}
-
-
-def api_message(ticket_id: str, body: dict) -> dict:
-    if read_ticket(ticket_id) is None:
-        raise ToolError(f"No ticket {ticket_id}.")
-    text = body.get("text") if isinstance(body.get("text"), str) else ""
-    if not text.strip():
-        raise ToolError("Write a message.")
-    stage = body.get("stage") if isinstance(body.get("stage"), int) else None
-    write_inbox(ticket_id, {"kind": "message", "text": text[:4000], "stage": stage})
-    return {"ok": True}
 
 
 def make_api_server(port: int | None = None):
@@ -2936,37 +2975,12 @@ def make_api_server(port: int | None = None):
             except OSError:  # the client went away
                 pass
 
-        def do_POST(self):
+        def do_POST(self):  # read-only: the human decides in T3 Code or Orca, not in the app
             if self.refuse():
                 return
-            parts = urlsplit(self.path).path.strip("/").split("/")
-            if len(parts) != 4 or parts[:2] != ["api", "tickets"] or parts[3] not in ("answer", "message") \
-                    or not TICKET_ID_RE.match(parts[2]):
-                self.json(404, {"error": "Not found"})
-                return
-            if not self.headers.get("Content-Type", "").startswith("application/json"):
-                self.json(415, {"error": "Send JSON"})
-                return
-            try:
-                size = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                size = -1
-            if not 0 < size <= API_MAX_BODY:
-                self.json(413, {"error": "Body size"})
-                return
-            try:
-                body = json.loads(self.rfile.read(size).decode("utf-8"))
-                if not isinstance(body, dict):
-                    raise ValueError
-            except (ValueError, UnicodeDecodeError):
-                self.json(400, {"error": "Not a JSON object"})
-                return
-            try:
-                fn = api_answer if parts[3] == "answer" else api_message
-                self.json(200, fn(parts[2], body))
-            except ToolError as e:
-                self.json(409, {"error": str(e)})
+            self.json(405, {"error": "Read-only API. Answer in T3 Code or Orca."})
 
+        do_PUT = do_DELETE = do_PATCH = do_POST
 
     class Server(ThreadingHTTPServer):
         daemon_threads = True

@@ -1,4 +1,6 @@
-"""Flow (the tray app): the logic without the UI (hosts file, SSH tunnel, API client).
+"""Flow (the tray app): the logic without the UI (hosts file, SSH tunnel, API client, T3 links).
+
+Flow only shows progress. The human decides in T3 Code or Orca, not in Flow.
 
 The app shows the tickets of many hosts: this PC ("local") and Linux PCs over SSH ("ssh").
 On each host, "ticket_progress_mcp.py api" serves a JSON API on 127.0.0.1 only. For an SSH
@@ -208,9 +210,6 @@ class ApiClient:
     def get(self, path: str) -> Any:
         return self.request("GET", path)
 
-    def post(self, path: str, body: dict) -> Any:
-        return self.request("POST", path, body)
-
     def alive(self) -> bool:
         """True when an API service answers on the port (any token)."""
         try:
@@ -259,4 +258,35 @@ def new_waiting(before: dict, now: dict) -> list[tuple]:
 def notification_text(host: str, t: dict) -> tuple[str, str]:
     q = t["question"]
     kind = "Gate waits for you" if q.get("gate") else "Question from the agent"
-    return f"{t['id']} on {host}: {kind}", (q.get("text") or "")[:240]
+    where = "Click to answer in T3 Code." if t3_link(t.get("t3")) else "Answer in T3 Code or Orca."
+    return f"{t['id']} on {host}: {kind}", f"{(q.get('text') or '')[:220]}\n{where}"
+
+
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def t3_link(t3: Any) -> str:
+    """The link that opens the T3 Code thread of a ticket, or "". Built from the IDs (as
+    t3Thread in app/src/model.js), so a changed state file cannot open some other link.
+    The desktop app link (t3code://threads/<env>/<thread>) when both IDs are known, else the
+    web address when the origin is known."""
+    from urllib.parse import quote
+    if not isinstance(t3, dict):
+        return ""
+    thread, env = t3.get("thread_id"), t3.get("environment_id")
+    if not isinstance(thread, str) or not thread or _CTRL_RE.search(thread):
+        return ""
+    if not isinstance(env, str) or not env or _CTRL_RE.search(env):
+        return ""
+    path = f"{quote(env, safe='')}/{quote(thread, safe='')}"
+    scheme = t3.get("scheme") if t3.get("scheme") in ("t3code", "t3code-dev") else "t3code"
+    return f"{scheme}://threads/{path}"
+
+
+def t3_web_link(t3: Any) -> str:
+    """The same thread in the T3 Code web app, or "" (needs web_origin in the ticket)."""
+    link = t3_link(t3)
+    origin = t3.get("web_origin") if isinstance(t3, dict) else None
+    if not link or not isinstance(origin, str) or not re.fullmatch(r"https?://[^/\s]+", origin):
+        return ""
+    return f"{origin}/{link.split('://threads/', 1)[1]}"

@@ -30,13 +30,16 @@ and show your progress in the GNOME panel.
 3. Do the instructions of the stage. They are the rules of this flow, so they win when
    they do not agree with the skill.
 4. A stage with `gate: true` needs the human: `ticket_step` with status `waiting` and a
-   note that says what to approve. Show it in the chat too. Then `ticket_wait_answer`
-   with the question ID from the result. The human approves in the chat or in the app.
-   "Request changes" with a text: do the changes, then ask for the approval again.
-   If the wait ends with no answer, stop your turn and wait for the human.
+   note that says what to approve. Then ask with the AskUserQuestion tool, as the result
+   says: the same question, the options Approve and Request changes. Do not fill in the
+   answers yourself (the hook refuses that). A hook saves the choice of the human as the
+   answer. Then `ticket_wait_answer` with the question ID and `wait_seconds` 0.
+   "Request changes": do the changes (from the notes of the human, or ask in the chat
+   what to change), then ask for the approval again.
+   If there is no answer, stop your turn and wait for the human.
    The server does not let you pass a gate without the answer of the human, and while a
    question waits, a hook refuses edits and commands. A reply of the human in the chat is
-   saved as the answer: call `ticket_wait_answer` to read it into the ticket.
+   also saved as the answer: call `ticket_wait_answer` to read it into the ticket.
 5. When the stage ends: `ticket_step` with `done` or `failed` and a short note with the
    result (for example "build ok, 2 tests added").
 
@@ -48,19 +51,20 @@ only the active stage can become done, and `ticket_finish` needs all stages done
 refuses edits and commands while no stage is active. If a stage does not apply to this
 ticket, ask the human; if they agree, set it to `done` with a note that says why.
 
-## Questions and messages
-The Ticket Progress app shows your questions with buttons and a text field, like the
-question tool in the chat. Use it in all stages that need the human, for example the
-requirements interview (grill-me):
+## Questions
+The human answers in T3 Code or Orca, never in an app. The apps (Flow, the panel) only
+show that a question waits and open the thread. Use this in all stages that need the
+human, for example the requirements interview (grill-me):
 - `ticket_ask` with one question, 2 to 8 `choices` (label and description) and your
   `recommended` label. Use `multi: true` when more than one answer is possible. Ask one
-  question at a time. Also write the question in the chat, because the human can answer
-  there too. Give `wait_seconds` (up to 600) to wait for the answer in the app.
-- No answer in the time: `ticket_wait_answer` again, or stop your turn. An answer in the
-  chat is also an answer. When you ask the next question, the server closes the old one.
-- The human can send a message for the current stage at any time. All ticket tools add
-  the new messages at the end of their result ("MESSAGES FROM THE HUMAN"). Read them and
-  act on them before you continue. `ticket_messages` gives all of them.
+  question at a time. This records the question in the ticket.
+- Then ask the same question with the AskUserQuestion tool (the same options, the
+  recommended one first). Do not fill in the answers yourself. A hook saves the choice of
+  the human as the answer. Then `ticket_wait_answer` with `wait_seconds` 0.
+- No answer: stop your turn. A reply of the human in the chat is also an answer. When you
+  ask the next question, the server closes the old one.
+- If a tool result ends with "MESSAGES FROM THE HUMAN", read them and act on them before
+  you continue.
 
 ## Go back to an earlier stage
 When instructions say "go back to the <name> stage" (for example a CI fix goes back to

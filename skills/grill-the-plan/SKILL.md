@@ -60,9 +60,9 @@ part short.
 5. The risks, and the open questions.
 
 ## 5. The human grills you
-Ask the human what they want to know with `ticket_ask` (it shows in the app and the panel;
-also write it in the chat). Give 4 to 8 choices: the questions that matter most for THIS
-design, for example:
+Ask the human what they want to know with `ticket_ask`, then with AskUserQuestion (the
+same question and choices; the human answers in T3 Code or Orca). Give 4 to 8 choices: the
+questions that matter most for THIS design, for example:
 - "What runs in interrupt context, and what does it share with tasks?"
 - "What happens when <the call that can fail> fails?"
 - "Which existing callers behave differently after this change?"

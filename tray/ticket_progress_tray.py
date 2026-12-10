@@ -2,7 +2,8 @@
 """Flow: a native tray app (Qt) for Windows and Linux.
 
 It shows the tickets of this PC and of Linux PCs over SSH, tells you when a question or a
-human gate waits, and sends your answers and messages to the agent.
+human gate waits, and opens the T3 Code thread. It is read-only: you answer and approve in
+T3 Code or Orca (the question of Claude, or a reply in the chat), never in Flow.
 
 Run:            python ticket_progress_tray.py          (Windows: pythonw, no console)
 Show window:    python ticket_progress_tray.py --show
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import (
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tray_core as core  # noqa: E402
-from tray_ui import MainWindow, apply_theme  # noqa: E402
+from tray_ui import MainWindow, apply_theme, open_link  # noqa: E402
 
 APP_NAME = "Flow"
 INSTANCE_KEY = "ticket-progress-tray"
@@ -42,7 +43,7 @@ class HostConnection(QObject):
     status = Signal(str, str)           # host name, status text
     tickets = Signal(str, list)         # host name, ticket summaries
     detail = Signal(str, str, dict)     # host name, ticket id, {"ticket":..., "pending":...}
-    result = Signal(str, str, str, str)  # host name, ticket id, kind, error ("" = OK)
+    failed = Signal(str, str, str)  # host name, ticket id, error
 
     def __init__(self, host: dict):
         super().__init__()
@@ -138,20 +139,7 @@ class HostConnection(QObject):
                 try:
                     self.detail.emit(self.name, tid, c.get(f"/api/tickets/{tid}"))
                 except Exception as e:  # noqa: BLE001
-                    self.result.emit(self.name, tid, "detail", str(e))
-        self._call(run)
-
-    def send(self, tid: str, kind: str, body: dict) -> None:
-        def run():
-            c = self.client
-            if not c:
-                self.result.emit(self.name, tid, kind, "Not connected to the host.")
-                return
-            try:
-                c.post(f"/api/tickets/{tid}/{kind}", body)
-                self.result.emit(self.name, tid, kind, "")
-            except Exception as e:  # noqa: BLE001
-                self.result.emit(self.name, tid, kind, str(e) or "Error")
+                    self.failed.emit(self.name, tid, str(e) or "Error")
         self._call(run)
 
 
@@ -365,7 +353,7 @@ class TrayApp(QObject):
             c.status.connect(self.host_status)
             c.tickets.connect(self.host_tickets)
             c.detail.connect(self.window.set_detail)
-            c.result.connect(self.window.sent)
+            c.failed.connect(self.window.load_failed)
             self.conns[h["name"]] = c
             self.status[h["name"]] = "Connecting ..."
             c.start()
@@ -404,7 +392,7 @@ class TrayApp(QObject):
 
     def notify(self, host: str, t: dict) -> None:
         title, body = core.notification_text(host, t)
-        self.last_note = (host, t["id"])
+        self.last_note = (host, t["id"], core.t3_link(t.get("t3")))
         if self.tray:
             self.tray.showMessage(title, body, QSystemTrayIcon.Warning if t["question"].get("gate")
                                   else QSystemTrayIcon.Information, 15000)
@@ -413,7 +401,7 @@ class TrayApp(QObject):
         if len(keys) == 1:
             self.notify(host, now[keys[0]])
             return
-        self.last_note = (host, now[keys[0]]["id"])
+        self.last_note = (host, now[keys[0]]["id"], "")
         if self.tray:
             self.tray.showMessage(f"{len(keys)} tickets on {host} wait for you",
                                   ", ".join(now[k]["id"] for k in keys[:6]), QSystemTrayIcon.Information, 15000)
@@ -434,11 +422,6 @@ class TrayApp(QObject):
         if c:
             c.load_detail(tid)
 
-    def send(self, host: str, tid: str, kind: str, body: dict) -> None:
-        c = self.conns.get(host)
-        if c:
-            c.send(tid, kind, body)
-
     def tray_clicked(self, reason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             if self.window.isVisible() and self.window.isActiveWindow():
@@ -447,9 +430,16 @@ class TrayApp(QObject):
                 self.show_window()
 
     def note_clicked(self) -> None:
+        """A click on a notification: open the T3 Code thread, where the human answers.
+        No thread link (Orca, or an old ticket): show the ticket in Flow."""
+        if not self.last_note:
+            self.show_window()
+            return
+        host, tid, link = self.last_note
+        if link and open_link(link):
+            return
         self.show_window()
-        if self.last_note:
-            self.window.select(*self.last_note)
+        self.window.select(host, tid)
 
     def show_window(self) -> None:
         self.window.show()

@@ -1,11 +1,16 @@
-"""Flow (the tray app): the main window (theme, ticket cards, stage timeline, question card)."""
+"""Flow (the tray app): the main window (theme, ticket cards, stage timeline, question card).
+
+Read-only: the window shows the progress and the open question, and opens the T3 Code thread.
+The human answers and approves in T3 Code or Orca, never here."""
 
 from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPalette, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPalette, QPen,
+)
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
@@ -95,9 +100,6 @@ QPushButton:disabled {{ color: {faint}; }}
 QPushButton#primary {{ background: {accent}; color: {on_accent}; border: none; font-weight: 600; padding: 8px 20px; }}
 QPushButton#primary:hover {{ background: {accent_hover}; }}
 QPushButton#primary:disabled {{ background: {line}; color: {faint}; }}
-QFrame#option {{ background: {card}; border: 1px solid {line}; border-radius: 10px; }}
-QFrame#option:hover, QFrame#option:focus {{ border-color: {accent}; }}
-QFrame#option[checked="true"] {{ border: 2px solid {accent}; background: {accent_soft}; }}
 QPushButton#link {{ background: transparent; border: none; color: {accent}; padding: 2px 6px; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
 QPushButton#flat {{ background: transparent; border: 1px solid transparent; color: {muted}; padding: 4px 10px; }}
@@ -129,6 +131,11 @@ QListWidget {{ background: {card}; color: {text}; border: 1px solid {line}; bord
 QListWidget::item {{ padding: 6px; border-radius: 6px; }}
 QListWidget::item:selected {{ background: {accent_soft}; color: {text}; }}
 """
+
+
+def open_link(link: str) -> bool:
+    """Opens a T3 Code link with the app that has the scheme. False when nothing opens it."""
+    return bool(link) and QDesktopServices.openUrl(QUrl(link))
 
 
 def label(text: str = "", name: str = "", wrap: bool = False, rich: bool = False) -> QLabel:
@@ -229,21 +236,20 @@ class TicketCard(QFrame):
             self.clicked.emit()
 
 
-class OptionButton(QFrame):
-    """A choice of a question: a card with a bold title and a muted description. Click, Space or
-    Enter chooses it. (A QFrame: its layout gives its size, also with wrapped text.)"""
-    toggled = Signal(bool)
+class ChoiceRow(QFrame):
+    """A choice of a question, read-only: a list line, not a button (you choose in T3 Code)."""
 
     def __init__(self, title: str, description: str, recommended: bool):
         super().__init__()
-        self.setObjectName("option")
-        self._checked = False
-        self.setProperty("checked", False)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.StrongFocus)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
-        lay.setSpacing(2)
+        self.setObjectName("choice")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(8)
+        dot = label("•", "muted")
+        dot.setAlignment(Qt.AlignTop)
+        lay.addWidget(dot)
+        col = QVBoxLayout()
+        col.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(8)
         t = label(title)
@@ -252,35 +258,10 @@ class OptionButton(QFrame):
         if recommended:
             top.addWidget(label("recommended", "pillAccent"))
         top.addStretch(1)
-        lay.addLayout(top)
+        col.addLayout(top)
         if description:
-            lay.addWidget(label(description, "muted", wrap=True))
-        for w in self.findChildren(QLabel):
-            w.setAttribute(Qt.WA_TransparentForMouseEvents)
-
-    def isChecked(self) -> bool:
-        return self._checked
-
-    def setChecked(self, on: bool) -> None:
-        if on == self._checked:
-            return
-        self._checked = on
-        self.setProperty("checked", on)
-        repolish(self)
-        self.toggled.emit(on)
-
-    def click(self) -> None:
-        self.setChecked(not self._checked)
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.click()
-
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
-            self.click()
-        else:
-            super().keyPressEvent(e)
+            col.addWidget(label(description, "muted", wrap=True))
+        lay.addLayout(col, 1)
 
 
 class StageTimeline(QWidget):
@@ -433,8 +414,7 @@ class MainWindow(QMainWindow):
         self.selected: tuple[str, str] | None = None
         self.detail_data: dict | None = None
         self.detail_key = None
-        self.drafts: dict[tuple, dict] = {}
-        self.notes: dict[tuple, tuple[str, str]] = {}
+        self.error = ""  # the last failed detail load or link open
         self.show_empty("Choose a ticket on the left.")
 
     def closeEvent(self, event):
@@ -503,9 +483,11 @@ class MainWindow(QMainWindow):
         self.detail_data, self.detail_key = data, key
         self.build_detail()
 
+    def load_failed(self, host: str, tid: str, error: str) -> None:
+        if self.selected == (host, tid) and not self.detail_data:
+            self.show_empty(f"Cannot load {tid}: {error}")
+
     def build_detail(self) -> None:
-        focus = QApplication.focusWidget()
-        focus_name = focus.objectName() if focus else ""
         pos = self.scroll.verticalScrollBar().value()
         host, tid = self.selected
         t = self.detail_data["ticket"]
@@ -525,13 +507,11 @@ class MainWindow(QMainWindow):
             outer.addWidget(f)
         q = open_question(t)
         if q:
-            outer.addWidget(self.question_card(host, t, q, self.detail_data.get("pending") or 0))
+            outer.addWidget(self.question_card(t, q))
         st, sl = card()
         sl.addWidget(label("STAGES", "section"))
         sl.addWidget(StageTimeline(t.get("steps") or []))
         outer.addWidget(st)
-        if not t.get("finished"):
-            outer.addWidget(self.message_card(host, t))
         runs = (t.get("test_runs") or [])[-3:][::-1]
         if runs:
             outer.addWidget(self.runs_card(runs))
@@ -539,14 +519,24 @@ class MainWindow(QMainWindow):
         outer.addStretch(1)
         self.scroll.setWidget(page)
         self.scroll.verticalScrollBar().setValue(pos)
-        if focus_name:
-            w = page.findChild(QWidget, focus_name)
-            if w:
-                w.setFocus()
-                if isinstance(w, QPlainTextEdit):
-                    c = w.textCursor()
-                    c.movePosition(c.MoveOperation.End)
-                    w.setTextCursor(c)
+
+    def t3_button(self, t: dict, text: str, primary: bool) -> QPushButton | None:
+        """A button that opens the T3 Code thread of the ticket, or None with no thread link."""
+        link = core.t3_link(t.get("t3"))
+        if not link:
+            return None
+        web = core.t3_web_link(t.get("t3"))
+        b = QPushButton(text)
+        b.setObjectName("primary" if primary else "link")
+        b.setCursor(Qt.PointingHandCursor)
+        b.setToolTip(link)
+
+        def go():
+            if not open_link(link) and not open_link(web):
+                self.error = "T3 Code is not installed on this PC, and the web address is not known."
+                self.build_detail()
+        b.clicked.connect(go)
+        return b
 
     def header_card(self, host: str, t: dict) -> QFrame:
         f, lay = card()
@@ -558,6 +548,9 @@ class MainWindow(QMainWindow):
             top.addWidget(sub, 1)
         else:
             top.addStretch(1)
+        t3 = self.t3_button(t, "T3 Code ↗", False)
+        if t3:
+            top.addWidget(t3)
         for name, key in (("Jira", "jira_url"), ("MR", "mr_url"), ("Pipeline", "pipeline_url")):
             url = t.get(key) or ""
             if url.startswith(("http://", "https://")):
@@ -595,16 +588,12 @@ class MainWindow(QMainWindow):
             pd = label(t["project_dir"], "small")
             pd.setTextInteractionFlags(Qt.TextSelectableByMouse)
             lay.addWidget(pd)
+        if self.error:
+            lay.addWidget(label(self.error, "err", wrap=True))
+            self.error = ""
         return f
 
-    def note_label(self, key: tuple) -> QLabel:
-        color, text = self.notes.get(key, ("", ""))
-        lbl = label(text, {"ok": "ok", "err": "err"}.get(color, "small"), wrap=True)
-        return lbl
-
-    def question_card(self, host: str, t: dict, q: dict, pending: int) -> QFrame:
-        key = (host, t["id"], q["id"])
-        draft = self.drafts.setdefault(key, {"text": "", "choices": []})
+    def question_card(self, t: dict, q: dict) -> QFrame:
         f, lay = card("attention")
         lay.setSpacing(12)
         top = QHBoxLayout()
@@ -619,78 +608,16 @@ class MainWindow(QMainWindow):
         text = label(q.get("text", ""), "question", wrap=True)
         text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(text)
-        options = []
         for c in q.get("choices") or []:
-            b = OptionButton(c["label"], c.get("description") or "", q.get("recommended") == c["label"])
-            b.setChecked(c["label"] in draft["choices"])
-            b.setProperty("label", c["label"])
-            options.append(b)
-            lay.addWidget(b)
-
-        def toggled(b, on):
-            if on and not q.get("multi"):
-                for other in options:
-                    if other is not b and other.isChecked():
-                        other.setChecked(False)
-            draft["choices"] = [x.property("label") for x in options if x.isChecked()]
-        for b in options:
-            b.toggled.connect(lambda on, b=b: toggled(b, on))
-        if q.get("multi"):
-            lay.addWidget(label("You can choose more than one.", "small"))
-        area = QPlainTextEdit(draft["text"])
-        area.setObjectName(f"answer-{q['id']}")
-        area.setPlaceholderText('What must change? Needed for "Request changes".' if q.get("gate")
-                                else "Write an answer (optional when you choose)")
-        area.setFixedHeight(84)
-        area.textChanged.connect(lambda: draft.__setitem__("text", area.toPlainText()))
-        lay.addWidget(area)
+            lay.addWidget(ChoiceRow(c["label"], c.get("description") or "", q.get("recommended") == c["label"]))
         row = QHBoxLayout()
-        send = QPushButton("Send decision" if q.get("gate") else "Send answer")
-        send.setObjectName("primary")
-        send.setCursor(Qt.PointingHandCursor)
-        note = self.note_label((host, t["id"], "answer"))
-
-        def do_send():
-            send.setEnabled(False)
-            self.notes[(host, t["id"], "answer")] = ("", "Sending ...")
-            note.setText("Sending ...")
-            self.app.send(host, t["id"], "answer", {"question": q["id"], "choices": draft["choices"],
-                                                     "text": draft["text"]})
-        send.clicked.connect(do_send)
-        row.addWidget(send)
-        row.addSpacing(8)
-        row.addWidget(note, 1)
-        if pending:
-            row.addWidget(label(f"{pending} answer(s) not read by the agent yet", "small"))
-        lay.addLayout(row)
-        return f
-
-    def message_card(self, host: str, t: dict) -> QFrame:
-        key = (host, t["id"], "message")
-        draft = self.drafts.setdefault(key, {"text": ""})
-        f, lay = card()
-        lay.addWidget(label("MESSAGE TO THE AGENT", "section"))
-        area = QPlainTextEdit(draft["text"])
-        area.setObjectName("message")
-        area.setPlaceholderText("The agent gets it at its next ticket step.")
-        area.setFixedHeight(70)
-        area.textChanged.connect(lambda: draft.__setitem__("text", area.toPlainText()))
-        lay.addWidget(area)
-        row = QHBoxLayout()
-        send = QPushButton("Send message")
-        send.setCursor(Qt.PointingHandCursor)
-        note = self.note_label((host, t["id"], "message"))
-
-        def do_send():
-            if not area.toPlainText().strip():
-                return
-            self.notes[(host, t["id"], "message")] = ("", "Sending ...")
-            note.setText("Sending ...")
-            self.app.send(host, t["id"], "message", {"text": area.toPlainText(), "stage": t.get("current_step") or None})
-        send.clicked.connect(do_send)
-        row.addWidget(send)
-        row.addSpacing(8)
-        row.addWidget(note, 1)
+        b = self.t3_button(t, "Answer in T3 Code", True)
+        if b:
+            row.addWidget(b)
+            row.addSpacing(8)
+        row.addWidget(label("You answer in T3 Code or Orca: in the question of Claude, or with a reply in the chat."
+                            if b else "You answer in the Claude Code session of this ticket (T3 Code or Orca): "
+                            "in the question of Claude, or with a reply in the chat.", "small", wrap=True), 1)
         lay.addLayout(row)
         return f
 
@@ -730,16 +657,3 @@ class MainWindow(QMainWindow):
         log.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(log)
         return f
-
-    def sent(self, host: str, tid: str, kind: str, error: str) -> None:
-        if kind == "detail":
-            return
-        if error:
-            self.notes[(host, tid, kind)] = ("err", error)
-        else:
-            self.notes[(host, tid, kind)] = ("ok", "Sent. The agent reads it at its next step.")
-            for k in list(self.drafts):
-                if k[:2] == (host, tid) and ((k[2] == "message") == (kind == "message")):
-                    self.drafts[k] = {"text": "", "choices": []}
-        if self.selected == (host, tid) and self.detail_data:
-            self.build_detail()

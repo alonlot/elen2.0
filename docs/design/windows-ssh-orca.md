@@ -24,7 +24,7 @@ Windows PC                                         Linux PC
 | Flow app (Qt)                |   ssh -N -L        | ticket_progress_mcp.py api       |
 |  - tray icon, count, toasts  |==================> |  127.0.0.1:47120, token, events  |
 |  - tickets of all hosts      |                    |                                  |
-|  - answers, gates, messages  |                    | T3 server / Orca remote (SSH)    |
+|  - questions shown read-only |                    | T3 server / Orca remote (SSH)    |
 |                              |                    |  -> claude -> MCP server (stdio) |
 | local: ticket_progress_mcp   |                    |            -> hook               |
 |   api on 127.0.0.1:47120     |                    | GNOME panel + GTK app (as now)   |
@@ -65,13 +65,30 @@ the API service writes the same inbox files as the GTK app.
   not JSON. There is no HTML page.
 - **API:** `GET /api/info`, `GET /api/tickets`, `GET /api/tickets/{id}`, `GET /api/events`
   (Server-Sent Events: "changed" when a ticket or inbox file changes, polled every 0.5 s),
-  `POST /api/tickets/{id}/answer`, `POST /api/tickets/{id}/message`.
+  read-only. POST (and PUT, PATCH, DELETE) returns 405.
+
+## 4b. Decisions are native to T3 Code and Orca
+
+No app decides anything. The human answers in the Claude Code session.
+
+- `ticket_ask` and a gate (`ticket_step` with `waiting`) record the question. Their result tells
+  Claude to ask it with **AskUserQuestion** (same text, same options) and not to fill in answers.
+- **PostToolUse hook** (matcher `AskUserQuestion`): reads the answers from `tool_input.answers`,
+  `tool_response.answers`, or the result text (`"question"="answer"`). It matches the open question
+  of the session's ticket (same text, or the only answer), maps the answer to choice labels (else
+  own text), adds the notes, and writes the inbox with `via: "ask"`.
+- **PreToolUse hook:** refuses AskUserQuestion with `answers` filled in while the session has an
+  open ticket, so Claude cannot answer its own question.
+- **UserPromptSubmit hook:** a chat reply is also an answer (as before).
+- `ticket_ask` and `ticket_wait_answer` wait 0 s by default: the answer arrives with the hook.
 
 ## 5. The Flow app (`tray/`)
 
-- `tray_core.py`: hosts file, SSH commands, API client, notification rules. No Qt.
+- `tray_core.py`: hosts file, SSH commands, read-only API client, notification rules, T3 Code
+  links (`t3code://threads/<env>/<thread>`, built from the IDs as in `app/src/model.js`). No Qt.
 - `tray_ui.py`: theme (light and dark, follows the system), ticket cards, stage timeline,
-  question and gate card, message, test runs, log.
+  read-only question and gate card with "Answer in T3 Code", test runs, log.
+- A click on a notification opens the T3 Code thread; with no thread, it shows the ticket.
 - `ticket_progress_tray.py`: tray icon with a count, notifications, one thread per host,
   hosts dialog, one instance only.
 - **Hosts file:** `%APPDATA%\ticket-progress\hosts.json` (Linux: `~/.config/ticket-progress/hosts.json`).
@@ -90,16 +107,18 @@ the API service writes the same inbox files as the GTK app.
 
 ## 7. Tests
 
-- `mcp/test_ticket_progress_mcp.py`: 72 tests. New: the file lock, Git Bash, the hook command,
+- `mcp/test_ticket_progress_mcp.py`: 73 tests. New: the file lock, Git Bash, the hook command,
   UTF-8 in the hook, the test timeout stops the children, the Windows folders and rename
-  (Windows only), the API (token, Host, Origin, no page, answers, messages, body rules, events).
+  (Windows only), the API (token, Host, Origin, no page, read-only, events), the native answer
+  hooks (AskUserQuestion answer forms, refused pre-filled answers, the gate).
 - `tray/test_tray.py`: hosts file, SSH commands, notification rules, the API client against the
-  real service, and the real Qt window (offscreen): a question is shown, a choice is clicked, the
-  answer reaches the agent, and an unreachable host shows an error.
+  real service, T3 links, and the real Qt window (offscreen): the question is shown with no input
+  widgets, "Answer in T3 Code" opens the thread link, an answer from the hook clears the wait, and
+  an unreachable host shows an error.
 - CI on `ubuntu-latest` and `windows-latest`: both test files, `install.ps1` with the hook
   command run through Git Bash, `uninstall.ps1`, and the `.exe` build.
 - Manual: the app against a real SSH server (localhost:2222): connect, kill the tunnel,
-  reconnect, answer a question that reaches the other host.
+  reconnect, and see the change on the other host (done with the earlier POST answers).
 
 ## 8. Not tested, and the risks
 
@@ -108,6 +127,9 @@ the API service writes the same inbox files as the GTK app.
   be installed on the Linux PC.
 - Orca SSH worktrees: third-party pages say Orca supports them; not confirmed in the official docs.
 - The hook fails open, as before.
+- The AskUserQuestion payload in PostToolUse (where the answers are) is not tested with a real
+  Claude Code or T3 Code. The hook reads three forms. If none matches, the chat reply still works.
+- Orca has no known deep link: the button and the notification click open only T3 Code threads.
 - Two UIs (GTK on Linux, Qt on all systems) must be kept the same. The Qt app runs on Linux too,
   so it can replace the GTK app later.
 - The unsigned `.exe` shows a SmartScreen warning.
