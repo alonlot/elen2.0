@@ -1,0 +1,10 @@
+[Unit]
+Description=Flow API for the tray app (127.0.0.1 only; the Windows app connects through SSH)
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/share/flow/mcp/ticket_progress_mcp.py api --port 47120
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

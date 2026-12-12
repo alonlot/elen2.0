@@ -31,7 +31,7 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 is needed (3.11 or later)"
 if ((!SERVER_ONLY)); then
 # The app needs GJS with GTK 4 and libadwaita (installed by default on Ubuntu 24.04 GNOME).
 MISSING=()
-for pkg in gjs gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-soup-3.0; do
+for pkg in gjs gir1.2-gtk-4.0 gir1.2-adw-1; do
   dpkg -s "$pkg" >/dev/null 2>&1 || MISSING+=("$pkg")
 done
 if ((${#MISSING[@]})); then

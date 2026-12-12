@@ -105,8 +105,42 @@ jobs:
           ./uninstall.ps1
           if (Test-Path (Join-Path $env:LOCALAPPDATA "ticket-progress\ticket_progress_mcp.py")) { throw "not removed" }
 
-  tray-exe:
-    name: Flow app .exe (Windows)
+  deb:
+    name: Linux .deb package
+    runs-on: ubuntu-24.04
+    needs: python
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: packaging/build-deb.sh
+      - name: Install
+        run: sudo apt-get update -q && sudo apt-get install -y -q ./dist/flow_*_all.deb xvfb
+      - name: Set up a user, check, remove
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\necho "$@" >> "%s/claude.log"\n' "$RUNNER_TEMP" > "$RUNNER_TEMP/bin/claude"
+          chmod 755 "$RUNNER_TEMP/bin/claude"
+          export PATH="$RUNNER_TEMP/bin:$PATH"
+          flow-setup --no-api
+          grep -q "mcp add --scope user flow -- python3 /usr/share/flow/mcp/ticket_progress_mcp.py" "$RUNNER_TEMP/claude.log"
+          grep -q "/usr/share/flow/mcp/ticket_progress_mcp.py hook" ~/.claude/settings.json
+          echo '{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Edit","tool_input":{}}' |
+            sh -c "$(python3 /usr/share/flow/mcp/ticket_progress_mcp.py hook-command)"
+          python3 /usr/share/flow/mcp/ticket_progress_mcp.py demo > /dev/null
+          python3 /usr/share/flow/mcp/flow_market.py config
+          # The app starts and still runs after 8 seconds (exit code 124 of timeout).
+          set +e; timeout 8 xvfb-run -a flow --ticket DEMO-42; code=$?; set -e
+          test "$code" = 124
+          flow-setup --remove
+          ! grep -q "ticket_progress_mcp.py hook" ~/.claude/settings.json
+          sudo apt-get remove -y -q flow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flow-deb
+          path: dist/flow_*_all.deb
+
+  windows-installer:
+    name: Windows installer .exe
     runs-on: windows-latest
     needs: tray
     steps:
@@ -115,9 +149,49 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --quiet "PySide6-Essentials>=6.6" pyinstaller
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
       - name: Build
-        run: pyinstaller --noconfirm --onefile --windowed --name Flow --paths tray tray/ticket_progress_tray.py
+        shell: pwsh
+        run: ./packaging/windows/build.ps1
+      - name: Install (silent), check, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\Flow-Setup-*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=hook', "/LOG=$env:RUNNER_TEMP\setup.log" -Wait
+          $app = Join-Path $env:LOCALAPPDATA "Programs\Flow"
+          foreach ($f in 'Flow.exe', 'server\flow-server.exe', 'skills\do-flow\SKILL.md') {
+              if (-not (Test-Path (Join-Path $app $f))) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 30; throw "missing $f" }
+          }
+          $server = Join-Path $app "server\flow-server.exe"
+          $settings = Get-Content (Join-Path $env:USERPROFILE ".claude\settings.json") -Raw | ConvertFrom-Json
+          $cmd = $settings.hooks.PreToolUse[0].hooks[0].command
+          Write-Host "Hook command: $cmd"
+          if ($cmd -notmatch 'flow-server\.exe" hook$') { throw "hook command not as expected" }
+          $hookInput = '{"hook_event_name":"PreToolUse","session_id":"s1","tool_name":"Edit","tool_input":{}}'
+          $hookInput | & "C:\Program Files\Git\bin\bash.exe" -c "$cmd"
+          if ($LASTEXITCODE -ne 0) { throw "hook command failed" }
+          & $server check | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "flow-server check failed" }
+          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          $reply = $init | & $server
+          Write-Host $reply
+          if ($reply -notmatch '"name": "flow"') { throw "the MCP server did not answer" }
+          # The app starts, starts its API server, and still runs after 10 seconds.
+          $env:QT_QPA_PLATFORM = 'offscreen'; $env:QT_QPA_FONTDIR = 'C:\Windows\Fonts'
+          $p = Start-Process (Join-Path $app "Flow.exe") -ArgumentList '--show' -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { throw "Flow.exe stopped (exit code $($p.ExitCode))" }
+          if (-not (Get-Process flow-server -ErrorAction SilentlyContinue)) { throw "Flow.exe did not start flow-server.exe api" }
+          Start-Process (Join-Path $app "unins000.exe") -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          # The uninstaller runs a copy of itself: wait for the files to go.
+          for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $app "Flow.exe")); $i++) { Start-Sleep 1 }
+          if (Test-Path (Join-Path $app "Flow.exe")) { throw "not uninstalled" }
+          $after = Get-Content (Join-Path $env:USERPROFILE ".claude\settings.json") -Raw
+          if ($after -match 'flow-server') { throw "the hook is still in settings.json" }
       - uses: actions/upload-artifact@v4
         with:
-          name: Flow-windows
-          path: dist/Flow.exe
+          name: Flow-windows-installer
+          path: dist/Flow-Setup-*.exe

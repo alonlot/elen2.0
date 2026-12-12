@@ -42,9 +42,11 @@ export default class TicketProgressExtension extends Extension {
 
     // Start the Flow app on one ticket. A running app shows that ticket.
     _openApp(id) {
-        const launcher = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ticket-progress']);
-        if (!GLib.file_test(launcher, GLib.FileTest.IS_EXECUTABLE)) {
-            Main.notify('Flow', 'The app is not installed. Run install.sh from the repo.');
+        // install.sh puts the launcher in ~/.local/bin, the .deb package in /usr/bin.
+        const launcher = [GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'flow']), '/usr/bin/flow']
+            .find(p => GLib.file_test(p, GLib.FileTest.IS_EXECUTABLE));
+        if (!launcher) {
+            Main.notify('Flow', 'The app is not installed. Install the flow package or run install.sh.');
             return;
         }
         try {

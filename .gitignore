@@ -1,6 +1,6 @@
-__pycache__/
 *.pyc
-gnome-extension/*/schemas/gschemas.compiled
+*.spec
+__pycache__/
 build/
 dist/
-*.spec
+gnome-extension/*/schemas/gschemas.compiled

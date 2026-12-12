@@ -1,5 +1,7 @@
 """Tests for the Flow MCP server. Run: python3 -m unittest discover mcp"""
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -1107,9 +1109,52 @@ class PlatformTest(Base):
         self.assertTrue(tp.is_our_hook("python3 /a/ticket_progress_mcp.py hook"))
         self.assertTrue(tp.is_our_hook('"C:/Py/python.exe" "C:/x/ticket_progress_mcp.py" hook'))
         self.assertFalse(tp.is_our_hook("python3 /a/other.py hook"))
+        self.assertTrue(tp.is_our_hook('"C:/Users/a/AppData/Local/Programs/Flow/server/flow-server.exe" hook'))
+        self.assertFalse(tp.is_our_hook('"C:/x/flow-server.exe" api'))
         if tp.IS_WINDOWS:
             self.assertNotIn("\\", cmd)
             self.assertTrue(cmd.startswith('"'))
+
+    @unittest.skipIf(tp.IS_WINDOWS, "the fake claude is a shell script")
+    def test_setup_and_unsetup(self):
+        # A fake "claude" on the PATH that logs its arguments.
+        bin_dir = self.dir / "bin"
+        bin_dir.mkdir()
+        log = self.dir / "claude.log"
+        fake = bin_dir / "claude"
+        fake.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n')
+        fake.chmod(0o755)
+        settings = self.dir / "claude" / "settings.json"
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{old_path}"
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(tp.main(["x", "setup"]), 0)
+            self.assertIn('Registered the MCP server "flow"', out.getvalue())
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines[:2], ["mcp remove --scope user ticket-progress", "mcp remove --scope user flow"])
+            self.assertTrue(lines[2].startswith("mcp add --scope user flow -- python3 "), lines[2])
+            self.assertTrue(lines[2].endswith("ticket_progress_mcp.py"), lines[2])
+            hooks = json.loads(settings.read_text())["hooks"]
+            self.assertTrue(any(tp.is_our_hook(h["command"]) for g in hooks["PreToolUse"] for h in g["hooks"]))
+            self.assertTrue((tp.flows_dir() / "profiles").is_dir())
+            log.unlink()
+            with contextlib.redirect_stdout(io.StringIO()):
+                tp.main(["x", "unsetup"])
+            self.assertEqual(log.read_text().splitlines(),
+                             ["mcp remove --scope user ticket-progress", "mcp remove --scope user flow"])
+            self.assertNotIn("ticket_progress_mcp.py", settings.read_text())
+            self.assertTrue((tp.flows_dir() / "profiles").is_dir())  # the flows stay
+            # No claude on the PATH: the command to run later.
+            os.environ["PATH"] = str(self.dir / "nothing")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                tp.main(["x", "setup", "--no-hook"])
+            self.assertIn("claude mcp add --scope user flow -- python3", out.getvalue())
+            self.assertIn("No gate hook", out.getvalue())
+        finally:
+            os.environ["PATH"] = old_path
 
     def test_install_hook_replaces_an_old_entry(self):
         settings = self.dir / "claude" / "settings.json"

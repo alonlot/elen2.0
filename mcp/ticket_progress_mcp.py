@@ -33,6 +33,8 @@ Check the flow files:       python3 ticket_progress_mcp.py check    (exit code 1
 API for the tray app:        python3 ticket_progress_mcp.py api [--port 47120]   (127.0.0.1 only)
 The token of the API:        python3 ticket_progress_mcp.py token
 The hook command:            python3 ticket_progress_mcp.py hook-command
+Set up for this user:        python3 ticket_progress_mcp.py setup [--no-hook] [--no-claude]
+                             (the default flows, "claude mcp add flow", the gate hook; unsetup undoes it)
 On Windows use "py -3" in place of "python3". The state is in %LOCALAPPDATA%/ticket-progress/state,
 the flows in %APPDATA%/ticket-progress/flows. The test command runs in Git Bash.
 """
@@ -2707,7 +2709,8 @@ def native_answer(session_id: str, tool_input: dict, tool_response: Any) -> str:
         f"Flow: the answer of the human is saved for question {q['id']} of ticket {tid}. "
         f"Call ticket_wait_answer with question_id {q['id']!r} and wait_seconds 0 to read it into the ticket.")}})
 HOOK_MARK = "ticket_progress_mcp.py hook"
-HOOK_MARK_RE = re.compile(r"ticket_progress_mcp\.py[\"']? hook\b")
+# The script (install.sh, install.ps1, the .deb) or the bundled exe of the Windows installer.
+HOOK_MARK_RE = re.compile(r"(?:ticket_progress_mcp\.py|flow-server(?:\.exe)?)[\"']? hook\b")
 
 
 def claude_settings_path() -> Path:
@@ -2728,8 +2731,65 @@ def script_arg() -> str:
     return f'"{script.as_posix()}"' if IS_WINDOWS else shlex.quote(str(script))
 
 
+def frozen() -> bool:
+    """True in flow-server.exe (PyInstaller): there is no script and no Python. (Flow.exe also
+    has this module inside, but it is not the server.)"""
+    return bool(getattr(sys, "frozen", False)) and Path(sys.executable).stem.lower() == "flow-server"
+
+
+def server_command() -> list[str]:
+    """The command that starts this server (for Claude Code and the hook)."""
+    if frozen():
+        return [str(Path(sys.executable).resolve())]
+    if IS_WINDOWS:
+        return [str(Path(sys.executable).resolve()), str(Path(__file__).resolve())]
+    return ["python3", str(Path(__file__).resolve())]
+
+
 def hook_command() -> str:
+    if frozen():
+        return f'"{Path(sys.executable).resolve().as_posix()}" hook'
     return f"{python_command()} {script_arg()} hook"
+
+
+def claude_cli() -> str | None:
+    return shutil.which("claude")
+
+
+def register_mcp(add: bool) -> str:
+    """Register this server with Claude Code (user scope) as "flow". The old name goes too."""
+    claude = claude_cli()
+    cmd = server_command()
+    if not claude:
+        return ("Claude Code (claude) is not on the PATH. Register the MCP server later with:\n"
+                f"    claude mcp add --scope user flow -- {shlex.join(cmd)}" if add else
+                "Claude Code (claude) is not on the PATH: remove the MCP server \"flow\" by hand.")
+    for old in ("ticket-progress", "flow"):
+        subprocess.run([claude, "mcp", "remove", "--scope", "user", old], capture_output=True, check=False,
+                       stdin=subprocess.DEVNULL, timeout=60)
+    if not add:
+        return "Removed the MCP server \"flow\" from Claude Code."
+    r = subprocess.run([claude, "mcp", "add", "--scope", "user", "flow", "--", *cmd], capture_output=True,
+                       text=True, check=False, stdin=subprocess.DEVNULL, timeout=60)
+    if r.returncode:
+        return f"claude mcp add failed: {(r.stderr or r.stdout).strip()[:300]}"
+    return f"Registered the MCP server \"flow\" with Claude Code: {shlex.join(cmd)}"
+
+
+def cmd_setup(args: list[str], install: bool) -> int:
+    """setup: the per-user part of a package install (the flows, the MCP registration, the hook).
+    unsetup: the opposite (the flows and the tickets stay). Options: --no-hook, --no-claude."""
+    out = []
+    if install:
+        out.append(add_defaults())
+    if "--no-claude" not in args:
+        out.append(register_mcp(install))
+    if install and "--no-hook" in args:
+        out.append(f"No gate hook (--no-hook). Add it later with: {hook_command().removesuffix(' hook')} install-hook")
+    else:
+        out.append(set_hooks(claude_settings_path(), install))
+    print("\n".join(out))
+    return 0
 
 
 def is_our_hook(command: str) -> bool:
@@ -3081,6 +3141,8 @@ def main(argv: list[str]) -> int:
         path = Path(argv[2]).expanduser() if len(argv) > 2 else claude_settings_path()
         print(set_hooks(path, argv[1] == "install-hook"))
         return 0
+    if len(argv) > 1 and argv[1] in ("setup", "unsetup"):
+        return cmd_setup(argv[2:], argv[1] == "setup")
     if len(argv) > 1 and argv[1] == "api":
         return cmd_api(argv[2:])
     if len(argv) > 1 and argv[1] == "token":

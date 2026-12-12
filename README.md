@@ -265,6 +265,22 @@ T3 Code thread
 
 ## Install
 
+**From a package (Ubuntu 24.04 or Debian 13):** CI builds `flow_<version>_all.deb` (artifact
+`flow-deb`), or build it with `packaging/build-deb.sh`.
+
+```bash
+sudo apt install ./flow_1.0.0_all.deb   # the app, the panel, the server and the skills, for all users
+flow-setup                               # as your user: the default flows, "claude mcp add flow",
+                                         # the gate hook, the API service, the panel
+```
+
+The files are in `/usr/share/flow`, the skills in `/usr/share/flow/skills`.
+`flow-setup --no-hook`, `--no-claude` and `--no-api` skip a part. Before `sudo apt remove flow`,
+each user runs `flow-setup --remove` (the package cannot change the settings of each user).
+Your flows and tickets stay.
+
+**From the repository:**
+
 ```bash
 ./install.sh
 ```
@@ -309,7 +325,25 @@ Flow app             ==ssh -L tunnel==>    ticket_progress_mcp.py api  (127.0.0.
   T3 Code / Orca -> claude -> MCP + hook   GNOME panel and app (as before)
 ```
 
-**On Windows** (Python 3.11+ from python.org, Git for Windows):
+**On Windows, the installer** (Git for Windows is needed for the test commands of the hook;
+Python is not needed): run `Flow-Setup-<version>.exe` from the CI artifact
+`Flow-windows-installer`, or build it with `packaging\windows\build.ps1` (PyInstaller and
+Inno Setup 6). It installs for your user only, with no administrator rights, in
+`%LOCALAPPDATA%\Programs\Flow`:
+
+- `Flow.exe`, the app, with a Start menu entry and (optional) a login entry.
+- `server\flow-server.exe`: the MCP server, the gate hook and the API service in one program.
+  The installer runs `flow-server.exe setup`: the default flows, `claude mcp add --scope user
+  flow -- ...\flow-server.exe` (if `claude` is on the PATH) and the gate hook.
+- `skills\`: copy `do-flow` to `<your repo>\.claude\skills\`.
+
+Remove it in Settings > Apps ("Flow"). The uninstaller stops the app and the server, removes
+the MCP registration and the hook, and keeps your tickets and flows. The installer and the
+programs are not signed, so Windows SmartScreen shows a warning. An update stops all
+`flow-server.exe` processes, also the MCP servers of Claude Code sessions that run: start
+these sessions again after the update.
+
+**On Windows, from the repository** (Python 3.11+ from python.org, Git for Windows):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -317,8 +351,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 It installs the MCP server in `%LOCALAPPDATA%\ticket-progress`, registers it with Claude Code,
 adds the gate hook, installs the Flow app (PySide6) and a Start menu and a login shortcut ("Flow").
-Remove: `.\uninstall.ps1`. A one-file `Flow.exe` is also built by CI (artifact
-`Flow-windows`); it is not signed, so Windows SmartScreen shows a warning.
+Remove: `.\uninstall.ps1`. Use the installer or `install.ps1`, not both: both register the
+MCP server "flow", and the last one wins.
 
 **On each Linux PC that you use over SSH** (no GNOME needed):
 
@@ -493,7 +527,9 @@ QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tray -v   # the Flow a
 ```
 
 CI (`.github/workflows/ci.yml`) runs the MCP and tray tests on Ubuntu and on Windows, runs
-`install.ps1` and the hook command on Windows, and builds `Flow.exe`.
+`install.ps1` and the hook command on Windows, builds the .deb (installs it, runs `flow-setup`,
+starts the app, removes it) and builds the Windows installer (a silent install, the hook,
+the MCP server, the app and its API server, a silent uninstall).
 
 ```bash
 gjs -m app/tests/market-test.js                    # the GTK marketplace against a fake GitLab (the view too, with a display)

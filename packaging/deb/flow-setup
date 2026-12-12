@@ -1,0 +1,59 @@
+#!/bin/sh
+# Set up Flow for the current user, after "sudo apt install ./flow_*.deb". Run it as yourself,
+# not with sudo. It adds the default flows, registers the MCP server "flow" with Claude Code,
+# adds the gate hook to ~/.claude/settings.json, starts the API service for the tray app and
+# turns on the panel.
+#   flow-setup [--no-hook] [--no-claude] [--no-api]
+#   flow-setup --remove     undo it (do this before "apt remove flow"); your flows and tickets stay
+set -eu
+MCP=/usr/share/flow/mcp/ticket_progress_mcp.py
+UUID=ticket-progress@alonlot.github.io
+if [ "$(id -u)" = 0 ]; then
+  echo "Run flow-setup as your user, not as root: it changes your own Claude Code settings." >&2
+  exit 1
+fi
+REMOVE=0 API=1 ARGS=""
+for a in "$@"; do
+  case "$a" in
+    --remove) REMOVE=1 ;;
+    --no-api) API=0 ;;
+    --no-hook|--no-claude) ARGS="$ARGS $a" ;;
+    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "Unknown option: $a (use --no-hook, --no-claude, --no-api, --remove)" >&2; exit 2 ;;
+  esac
+done
+
+if [ "$REMOVE" = 1 ]; then
+  python3 "$MCP" unsetup $ARGS
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now flow-api.service 2>/dev/null || true
+  fi
+  gnome-extensions disable "$UUID" 2>/dev/null || true
+  echo "Flow is removed from your user. Now you can run: sudo apt remove flow"
+  exit 0
+fi
+
+# shellcheck disable=SC2086
+python3 "$MCP" setup $ARGS
+if [ "$API" = 1 ] && command -v systemctl >/dev/null 2>&1; then
+  if systemctl --user is-active --quiet ticket-progress-api.service 2>/dev/null; then
+    echo "The API service of install.sh (ticket-progress-api) runs: flow-api is not started."
+  elif systemctl --user enable --now flow-api.service 2>/dev/null; then
+    echo "Started the API service for the tray app: 127.0.0.1:47120 (systemd user unit flow-api)."
+  else
+    echo "Could not start the API service. Start it later: systemctl --user enable --now flow-api"
+  fi
+fi
+if command -v gnome-extensions >/dev/null 2>&1; then
+  gnome-extensions enable "$UUID" 2>/dev/null &&
+    echo "Turned on the panel. If you do not see it, log out and log in again." ||
+    echo "Turn on the panel after you log in again: gnome-extensions enable $UUID"
+fi
+cat <<MSG
+
+Next:
+ - The app: "Flow" in the app grid, or: flow
+ - Copy the do-flow skill to your repo: cp -r /usr/share/flow/skills/do-flow <your repo>/.claude/skills/
+   Then in Claude Code: /do-flow <flow> PROJ-123
+ - The tray app (needs PySide6): flow-tray
+MSG

@@ -40,7 +40,18 @@ def hosts_path() -> Path:
     return Path(custom).expanduser() if custom else config_dir() / "hosts.json"
 
 
+def bundled_server() -> str | None:
+    """flow-server.exe of the Windows installer: <Flow.exe folder>/server/flow-server.exe."""
+    if not getattr(sys, "frozen", False):
+        return None
+    exe = Path(sys.executable).resolve().parent / "server" / ("flow-server.exe" if IS_WINDOWS else "flow-server")
+    return str(exe) if exe.is_file() else None
+
+
 def default_local_mcp() -> str:
+    if not IS_WINDOWS and not (Path.home() / ".local/share/ticket-progress/ticket_progress_mcp.py").is_file() \
+            and Path("/usr/share/flow/mcp/ticket_progress_mcp.py").is_file():
+        return "/usr/share/flow/mcp/ticket_progress_mcp.py"  # the .deb package
     if IS_WINDOWS:
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         return str(base / "ticket-progress" / "ticket_progress_mcp.py")
@@ -146,6 +157,8 @@ def local_command(h: dict, *args: str) -> list[str]:
     """The command for the server on this PC. "python" is a path (it can have spaces) or a command
     with arguments such as "py -3"."""
     raw = (h.get("python") or "").strip()
+    if not raw and not h.get("mcp") and bundled_server():
+        return [bundled_server(), *args]
     py = ([raw] if Path(raw).is_file() else raw.split()) if raw else default_local_python()
     return [*py, h.get("mcp") or default_local_mcp(), *args]
 
