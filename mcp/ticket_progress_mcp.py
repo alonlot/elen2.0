@@ -2281,7 +2281,7 @@ TOOLS: list[dict] = [
     {
         "name": "flow_get",
         "description": (
-            "Read a flow profile: the stages of the do-flow flow in order. Each stage has a "
+            "Read a flow profile: the stages of the flow in order. Each stage has a "
             "name, a description, a skill that tells you how to do it, instructions, and 'gate' "
             "(a human must approve). Give no profile to get the default profile. The human edits "
             "the profiles in the Flow app; agents use stage_save and profile_save."),

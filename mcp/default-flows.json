@@ -169,7 +169,7 @@
  "profiles": {
   "firmware": {
    "name": "Firmware ticket",
-   "description": "The full do-flow flow with review loop, CI and hardware test.",
+   "description": "The full flow with review loop, CI and hardware test.",
    "stages": [
     "requirements",
     "jira-ticket",

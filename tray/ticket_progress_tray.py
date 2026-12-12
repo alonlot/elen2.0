@@ -57,6 +57,12 @@ class HostConnection(QObject):
     def start(self) -> None:
         self._thread.start()
 
+    def _emit(self, signal, *args) -> None:
+        """Send only while running: a stopped connection (after a change of the hosts) can still
+        wait in its event stream for some seconds, and must not send old tickets."""
+        if not self._stop.is_set():
+            signal.emit(*args)
+
     def stop(self) -> None:
         self._stop.set()
         self._kill_proc()
@@ -79,7 +85,7 @@ class HostConnection(QObject):
             return client
         if not h.get("start", True):
             raise RuntimeError(f"No API service on 127.0.0.1:{h['port']}")
-        self.status.emit(self.name, "Starting the API service ...")
+        self._emit(self.status, self.name, "Starting the API service ...")
         self._proc = subprocess.Popen(core.local_command(h, "api", "--port", str(h["port"])),
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, **core.NO_WINDOW)
@@ -88,7 +94,7 @@ class HostConnection(QObject):
 
     def _connect_ssh(self) -> core.ApiClient:
         h = self.host
-        self.status.emit(self.name, f"Connecting to {h['target']} ...")
+        self._emit(self.status, self.name, f"Connecting to {h['target']} ...")
         token = core.run_text(core.ssh_token_command(h), timeout=40)
         port = core.free_port()
         self._proc = subprocess.Popen(core.ssh_tunnel_command(h, port), stdin=subprocess.DEVNULL,
@@ -113,10 +119,10 @@ class HostConnection(QObject):
         while not self._stop.is_set():
             try:
                 self.client = (self._connect_ssh if self.host["kind"] == "ssh" else self._connect_local)()
-                self.status.emit(self.name, "")
+                self._emit(self.status, self.name, "")
                 wait = 1.0
                 for _ in self.client.events(stop=self._stop.is_set):
-                    self.tickets.emit(self.name, self.client.get("/api/tickets").get("tickets", []))
+                    self._emit(self.tickets, self.name, self.client.get("/api/tickets").get("tickets", []))
                 if not self._stop.is_set():
                     raise RuntimeError("The connection ended.")
             except Exception as e:  # noqa: BLE001  any failure: show it and try again
@@ -124,7 +130,7 @@ class HostConnection(QObject):
                 self._kill_proc()
                 if self._stop.is_set():
                     break
-                self.status.emit(self.name, f"{e} (again in {wait:.0f} s)")
+                self._emit(self.status, self.name, f"{e} (again in {wait:.0f} s)")
                 self._stop.wait(wait)
                 wait = min(wait * 2, 30)
 
@@ -137,9 +143,9 @@ class HostConnection(QObject):
             c = self.client
             if c:
                 try:
-                    self.detail.emit(self.name, tid, c.get(f"/api/tickets/{tid}"))
+                    self._emit(self.detail, self.name, tid, c.get(f"/api/tickets/{tid}"))
                 except Exception as e:  # noqa: BLE001
-                    self.failed.emit(self.name, tid, str(e) or "Error")
+                    self._emit(self.failed, self.name, tid, str(e) or "Error")
         self._call(run)
 
 
@@ -439,6 +445,7 @@ class TrayApp(QObject):
         if link and open_link(link):
             return
         self.show_window()
+        self.window.tabs.setCurrentIndex(0)
         self.window.select(host, tid)
 
     def show_window(self) -> None:
@@ -454,11 +461,18 @@ class TrayApp(QObject):
             self.window.show_empty("Choose a ticket.")
             self.connect_hosts(core.load_hosts())
 
-    def quit(self) -> None:
+    def shutdown(self) -> None:
+        """Stop the connections and close the window and the tray icon."""
         for c in self.conns.values():
             c.stop()
+        self.conns = {}
         if self.tray:
             self.tray.hide()
+        self.window.hide()
+        self.window.deleteLater()
+
+    def quit(self) -> None:
+        self.shutdown()
         self.qapp.quit()
 
 

@@ -365,7 +365,7 @@ file lock still apply.
 
 ## MCP tools
 
-| Tool | Use in the do-flow flow |
+| Tool | Use in a flow |
 | --- | --- |
 | `flow_get` | The stages of a flow profile (or the default profile) in order, with the skill, the SKILL.md path, the instructions and the human gates. |
 | `flow_list` | All profiles and library stages (which profiles use each stage), the icons, the installed skills and the problems in the flow files. |

@@ -138,6 +138,13 @@ class CoreTest(Env):
 
 @unittest.skipUnless(HAVE_QT, "PySide6 is not installed")
 class QtAppTest(Env):
+    def close_app(self, app):
+        app.shutdown()
+        QApplication.instance().processEvents()
+        self.kept.append(app)  # keep the Python object: a late signal must find a live receiver
+
+    kept: list = []
+
     def wait_for(self, cond, timeout=15):
         app = QApplication.instance()
         end = time.monotonic() + timeout
@@ -202,12 +209,93 @@ class QtAppTest(Env):
             self.assertTrue(self.wait_for(lambda: not app.waiting))
         finally:
             tray_ui.open_link = old_open
-            for c in app.conns.values():
-                c.stop()
-            app.window.hide()
+            self.close_app(app)
             server.stopping = True
             server.shutdown()
             server.server_close()
+
+    def test_flows_tab_new_rename_order_delete(self):
+        import tray_ui
+        from flows_ui import FlowsTab
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QListWidgetItem
+        qapp = QApplication.instance() or QApplication([])
+        tray_ui.apply_theme(qapp)
+        tab = FlowsTab()
+        names = lambda: {p["name"] for p in tab.raw["profiles"].values()}  # noqa: E731
+        start = len(tab.raw["profiles"])
+        tab.new()
+        self.assertEqual(len(tab.raw["profiles"]), start + 1)
+        self.assertIn("New flow", names())
+        pid = tab.selected
+        # Rename: the /do-flow word follows the name.
+        tab.name.setText("Bench fix")
+        stages = list(tp.load_flows()[0]["stages"])[:3]
+        tab.stages.clear()
+        for sid in stages:
+            item = QListWidgetItem(sid)
+            item.setData(Qt.UserRole, sid)
+            tab.stages.addItem(item)
+        self.assertTrue(tab.save())
+        self.assertEqual(tab.command.text(), "/do-flow bench-fix PROJ-123")
+        self.assertEqual(json.loads(tp.call_tool("flow_get", {"profile": "bench-fix"})[0])["profile"], pid)
+        # The order of the list is the order of the flow (a drag changes the list).
+        moved = tab.stages.takeItem(0)
+        tab.stages.addItem(moved)
+        self.assertTrue(tab.save())
+        self.assertEqual(tp.load_flows()[0]["profiles"][pid]["stages"], stages[1:] + stages[:1])
+        # A name that another flow has: refused, with the reason.
+        tab.name.setText("Bug fix")
+        self.assertFalse(tab.save())
+        self.assertIn("/do-flow bug-fix", tab.status.text())
+        # Duplicate gets its own word; delete removes the flow.
+        tab.reload()
+        tab.duplicate()
+        self.assertIn("Bench fix copy", names())
+        tab.delete(confirm=False)
+        self.assertNotIn("Bench fix copy", names())
+        self.assertTrue(tp.call_tool("flow_get", {"profile": "bench-fix-copy"})[1])
+
+    def test_marketplace_tab_install_and_publish(self):
+        import tray_ui
+        from flows_ui import MarketTab, fm
+        from test_flow_market import TOKEN, FakeGitLab
+        qapp = QApplication.instance() or QApplication([])
+        tray_ui.apply_theme(qapp)
+        os.environ["FLOW_MARKET_CONFIG"] = str(self.dir / "market.json")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.dir / "claude")
+        gl = FakeGitLab()
+        try:
+            gl.branches["master"] = {
+                "README.md": b"# Team flows\n\nShared flows of the firmware team.",
+                "stages/bench.md": b"---\nname: Bench\ndescription: On the board.\ngate: true\n---\nFlash it.\n",
+                "profiles/board.md": b"---\nname: Board flow\ndescription: x\nstages: [bench]\n---\n",
+            }
+            tab = MarketTab()
+            self.assertIn("Settings", tab.status.text())
+            fm.save_config({"gitlab_url": gl.url, "project": "team/flows", "token": TOKEN})
+            tab.show_config()
+            tab.refresh()
+            self.assertTrue(self.wait_for(lambda: tab.data), tab.status.text())
+            self.assertIn("Team flows", tab.readme.toPlainText())
+            cards = {c.property("item"): c for c in tab.scroll.widget().findChildren(tray_ui.QFrame)
+                     if c.property("item")}
+            self.assertEqual(set(cards), {"flow:board", "stage:bench"})
+            tab.install(next(i for i in tab.data["items"] if i["id"] == "board"))
+            self.assertTrue(self.wait_for(lambda: "board" in tp.load_flows()[0]["profiles"]))
+            self.assertTrue(self.wait_for(lambda: tab.jobs.busy == 0 and tab.data and all(
+                i["state"] == "installed" for i in tab.data["items"])))
+            if os.environ.get("TRAY_SCREENSHOT"):
+                tab.resize(1100, 700)
+                tab.grab().save(os.environ["TRAY_SCREENSHOT"].replace(".png", "-market.png"))
+            # Publish a local flow: the merge puts it on master.
+            res = fm.publish("flow", "bug-fix", "Share the bug fix flow")
+            self.assertTrue(res["merged"], res)
+            self.assertIn("profiles/bug-fix.md", gl.branches["master"])
+        finally:
+            gl.stop()
+            os.environ.pop("FLOW_MARKET_CONFIG", None)
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
     def test_host_that_does_not_answer_shows_an_error(self):
         import ticket_progress_tray as tray
@@ -218,8 +306,7 @@ class QtAppTest(Env):
         try:
             self.assertTrue(self.wait_for(lambda: "No API service" in app.status.get("Gone", "")), app.status)
         finally:
-            for c in app.conns.values():
-                c.stop()
+            self.close_app(app)
 
 
 if __name__ == "__main__":

@@ -1,1 +1,241 @@
-../../mcp/default-flows.json
+{
+ "version": 1,
+ "default_profile": "firmware",
+ "skill_dirs": [],
+ "stages": {
+  "requirements": {
+   "name": "Requirements",
+   "icon": "requirements",
+   "description": "Grill the human until the task is clear.",
+   "skill": "grill-me",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Interview the human until every open question about the task has an answer. Load the repo skill of this project."
+  },
+  "jira-ticket": {
+   "name": "Ticket",
+   "icon": "ticket",
+   "description": "Write the grill results into Jira as acceptance criteria.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Read the Jira ticket. If there is no ticket, create one. Write the grill results into the ticket as numbered acceptance criteria. Then call ticket_start with jira_url, and ticket_criteria with all criteria (status open)."
+  },
+  "plan": {
+   "name": "Plan",
+   "icon": "plan",
+   "description": "Plan the change. The human approves it.",
+   "skill": "",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Read the related code. Write a plan: files to change, the test seams (the public interfaces that the tests use), tests to add, risks, open questions. Show the plan. STOP and wait for the human to approve it."
+  },
+  "implement": {
+   "name": "Implement",
+   "icon": "implement",
+   "description": "Failing test first, then the code, one slice at a time.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Create the branch <type>/<TICKET-ID>-<short-name> and call ticket_start with the branch. Work in vertical slices: one failing test, then only the code that makes it pass, then the next test. Bug: the first test reproduces the bug. Feature: the tests show the acceptance criteria. Run each new test and show that it fails before you write the code. The expected values come from the ticket, the spec or the datasheet, not from the code. Follow the approved plan."
+  },
+  "cheap-checks": {
+   "name": "Cheap checks",
+   "icon": "checks",
+   "description": "Build, unit tests, static analysis, flash and RAM size.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Run the commands in CLAUDE.md: target build (warnings as errors), unit tests, static analysis, flash/RAM size. Fix all failures before the next stage."
+  },
+  "review-loop": {
+   "name": "Review loop",
+   "icon": "review",
+   "description": "Reviewer agents, then the verifier. Maximum 3 rounds.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "For each round: 1. Write the diff against the base branch to a file. 2. Start these agents in parallel, 2 runs each, with the diff file, the ticket and the plan: cr-local, cr-system, focus, pr-review-toolkit pr-test-analyzer, pr-review-toolkit silent-failure-hunter. 3. Give all findings from all runs to the verifier agent. Keep the focus (ticket) findings in a separate list. 4. Fix only CONFIRMED findings with severity blocking or should-fix. Put nits and UNSURE findings in a list for the MR description. 5. Run the cheap checks again. 6. Call ticket_review_round with the counts, and ticket_criteria with the focus result. Stop the loop when the verifier returns zero CONFIRMED blocking findings. Stop and report to the human if round 3 ends with a CONFIRMED blocking finding, or if the same finding comes back after a fix."
+  },
+  "final-checks": {
+   "name": "Final checks",
+   "icon": "final",
+   "description": "Comments and readability, once.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Run pr-review-toolkit comment-analyzer. Correct wrong comments. Start one agent that gets only the diff. It reports unclear names, magic numbers and changes that a reader cannot understand without more context. After this stage, only comment changes are permitted without a new review round."
+  },
+  "mr-ci": {
+   "name": "Draft MR and CI",
+   "icon": "merge",
+   "description": "Draft merge request and pipeline. Maximum 3 fix pushes.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Commit with the ticket ID in the message. Push. Open a DRAFT merge request and call ticket_ci with status running and mr_url. Watch the pipeline until it ends, then call ticket_ci with passed or failed. If it fails: read the failed job log, find the cause, fix the code, and call ticket_ci with fix_push true. If the fix changes code, go back to the Cheap checks stage. If a job fails and then passes with no code change, report it as flaky. After 3 fix pushes with a failed pipeline, stop and report."
+  },
+  "hardware-test": {
+   "name": "Hardware test",
+   "icon": "chip",
+   "description": "Test the commit that passed CI on the bench.",
+   "skill": "hardware-test",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Test the commit that passed CI. Write the pass criteria before the test. Save the logs and measurements. If a test fails: fix the code, then go back to the Cheap checks stage. If the change cannot change the behavior on the hardware (for example only host tools or documents), ask the human with ticket_ask if the bench test can be skipped. Only if they agree: set this stage to done with the reason in the note."
+  },
+  "hand-over": {
+   "name": "Hand over",
+   "icon": "flag",
+   "description": "The MR is ready. A human reviews and merges.",
+   "skill": "",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Write the MR description from the template: for each acceptance criterion its evidence (the test, the output, the bench log), the flash, RAM and stack change, open findings and flaky tests. Attach the hardware logs. Mark the MR as ready. Then ask the human to approve the hand-over with status waiting (the MR link in the note). After the approval, set this stage to done and call ticket_finish with a short summary. Do not merge: a human reviews and merges."
+  },
+  "reproduce": {
+   "name": "Reproduce",
+   "icon": "bug",
+   "description": "The bug happens on demand, with evidence.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Read the bug in Jira and call ticket_start with the Jira link. Collect the evidence: logs, crash dump, steps, firmware version, board revision. Make the bug happen: first as a failing host unit test, else as a script or a bench procedure with exact steps. Show the output that shows the bug. Do not fix the bug in this stage. Do not change product code. Done when: the reproduction runs and its output shows the bug. If you cannot reproduce it after 3 tries, show what you tried and ask the human with ticket_ask: more information, fix without a reproduction, or stop."
+  },
+  "scope-and-risk": {
+   "name": "Scope and risk",
+   "icon": "target",
+   "description": "The files in scope and the risk tier are known.",
+   "skill": "risk-tier",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "List the files that the change will touch, new files too. Run the risk-tier skill on this list and save the tier with ticket_log. If the tier is high and this ticket does not use the high-risk profile: call ticket_needs_human and tell the human to start again with /do-flow high-risk <TICKET-ID>. No rules file: ask the human for the tier with ticket_ask. Never change the rules file."
+  },
+  "grill-the-plan": {
+   "name": "Grill the plan",
+   "icon": "eye",
+   "description": "The human understands and approves the exact design.",
+   "skill": "grill-the-plan",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Use the grill-the-plan skill. Write the exact design to docs/design/<TICKET-ID>.yaml: the files, every function with its signature, the types, the shared state, the call flow of each scenario, the context (task or ISR), the memory and the tests. Write docs/design/<TICKET-ID>.md that explains the design to a reader who did not see the chat, with a Mermaid diagram for each scenario. The 2 files must agree. Walk the human through it, then let the human question you with ticket_ask until they select that they have no more questions. Change the design when a question finds a gap, and add each question and answer to the explanation file. No product code in this stage. open_questions must be empty. Then ask for the approval with status waiting."
+  },
+  "lock-test": {
+   "name": "Lock the test",
+   "icon": "lock",
+   "description": "Failing tests for each criterion are committed and locked.",
+   "skill": "lock-test",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Use the lock-test skill. Write at least one test for each acceptance criterion (a bug: the reproduction is the first test). Expected values come from the ticket, the spec or the datasheet, not from the code. Commit only the tests. Then call ticket_run_tests: the server runs the test command, and the run must fail. Show that each new test fails for the correct reason (an assertion, not a build error) and that the old tests pass. Then call ticket_lock_tests with the test files. The server refuses the lock without a failing run on the current code. No product code in this stage."
+  },
+  "test-review": {
+   "name": "Test review",
+   "icon": "person",
+   "description": "A human approved the locked tests.",
+   "skill": "",
+   "skill_path": "",
+   "gate": true,
+   "instructions": "Show the human each locked test: the criterion, the input, the expected value and its source, and the failure output. Ask for the approval with status waiting. Request changes: go back to the Lock the test stage, change the tests, lock them again, and come back here."
+  },
+  "implement-to-tests": {
+   "name": "Implement",
+   "icon": "implement",
+   "description": "The code passes the locked tests.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Make the locked tests pass with a correct change to the product code. Do not change the locked tests: the server checks them and the hook refuses edits. You can add more tests in new files. Follow the approved plan or design. If the code must differ from the design, update docs/design/<TICKET-ID>.yaml and tell the human. At the end, run the risk-tier skill on the real diff. If the tier is higher than planned, call ticket_needs_human. Done when: all locked tests and all old tests pass on your machine. The next stage (Tests pass) checks it with a server run."
+  },
+  "mutation-check": {
+   "name": "Mutation check",
+   "icon": "bug",
+   "description": "The tests catch changes in the new code.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Run the mutation command from CLAUDE.md on the changed code only (for Mull: only the lines of the git diff). Report the mutation score of the changed code and each surviving mutant. For a surviving mutant: add a test in a new file that kills it, or explain why the mutant does not change the behavior. Do not change the locked tests. Done when: the score is at or above the threshold in CLAUDE.md. If CLAUDE.md has no mutation command or no threshold, ask the human with ticket_ask (skip with a reason, or stop). Do not install tools."
+  },
+  "verify-tests": {
+   "name": "Tests pass",
+   "icon": "test",
+   "description": "The server ran the tests: all pass on the current code.",
+   "skill": "",
+   "skill_path": "",
+   "gate": false,
+   "instructions": "Call ticket_run_tests. The server runs the same test command as at the lock and records the result. Do not change code in this stage. If the run fails: go back to the Implement stage (ticket_step active), fix the product code, then come back here and run again. Never change the locked tests. Show the summary of the output (the number of tests, the locked tests that pass). Done when: the last server run passed and the code did not change after it. The server refuses done in other cases."
+  }
+ },
+ "profiles": {
+  "firmware": {
+   "name": "Firmware ticket",
+   "description": "The full flow with review loop, CI and hardware test.",
+   "stages": [
+    "requirements",
+    "jira-ticket",
+    "scope-and-risk",
+    "plan",
+    "lock-test",
+    "implement-to-tests",
+    "verify-tests",
+    "cheap-checks",
+    "review-loop",
+    "final-checks",
+    "mr-ci",
+    "hardware-test",
+    "hand-over"
+   ]
+  },
+  "small-change": {
+   "name": "Small change",
+   "description": "A change that does not need the bench: docs, host tools, test-only changes.",
+   "stages": [
+    "requirements",
+    "plan",
+    "implement",
+    "cheap-checks",
+    "review-loop",
+    "mr-ci",
+    "hand-over"
+   ]
+  },
+  "bug-fix": {
+   "name": "Bug fix",
+   "description": "For a bug report: reproduce it first, lock the reproduction as a test, then fix.",
+   "stages": [
+    "reproduce",
+    "scope-and-risk",
+    "plan",
+    "lock-test",
+    "implement-to-tests",
+    "verify-tests",
+    "cheap-checks",
+    "review-loop",
+    "mr-ci",
+    "hardware-test",
+    "hand-over"
+   ]
+  },
+  "high-risk": {
+   "name": "High risk",
+   "description": "For bootloader, linker, startup, ISR, RTOS, OTA and crypto changes: exact design, reviewed tests, mutation check, bench test.",
+   "stages": [
+    "requirements",
+    "jira-ticket",
+    "scope-and-risk",
+    "grill-the-plan",
+    "lock-test",
+    "test-review",
+    "implement-to-tests",
+    "verify-tests",
+    "cheap-checks",
+    "mutation-check",
+    "review-loop",
+    "final-checks",
+    "mr-ci",
+    "hardware-test",
+    "hand-over"
+   ]
+  }
+ }
+}

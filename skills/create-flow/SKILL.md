@@ -1,6 +1,6 @@
 ---
 name: create-flow
-description: Makes or changes do-flow flows - flow profiles (an ordered list of stages) and the stages in the stage library - with the flow MCP tools. Use when the user asks to create, design, change or review a flow, a flow profile, a stage or a workflow for do-flow ("make a flow for bootloader fixes", "add a HIL test stage", "make a quick flow for doc changes").
+description: Makes or changes flows - flow profiles (an ordered list of stages) and the stages in the stage library - with the flow MCP tools. Use when the user asks to create, design, change or review a flow, a flow profile, a stage or a workflow for do-flow ("make a flow for bootloader fixes", "add a HIL test stage", "make a quick flow for doc changes").
 ---
 # Create a flow
 

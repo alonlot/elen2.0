@@ -13,7 +13,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout, QWidget,
 )
 
 import tray_core as core
@@ -87,6 +87,13 @@ QLabel#ok {{ color: {green}; }}
 QLabel#err {{ color: {red}; }}
 QLabel#empty {{ color: {faint}; font-size: 12pt; }}
 QFrame#card {{ background: {card}; border: 1px solid {line}; border-radius: 12px; }}
+QTabWidget#mainTabs::pane {{ border: none; background: {bg}; }}
+QTabWidget#mainTabs > QTabBar {{ background: {side}; }}
+QTabBar::tab {{ background: transparent; color: {muted}; padding: 9px 18px; border: none;
+    border-bottom: 2px solid transparent; font-weight: 600; }}
+QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {accent}; }}
+QTabBar::tab:hover {{ color: {text}; }}
+QTextBrowser {{ background: {card}; color: {text}; border: 1px solid {line}; border-radius: 8px; padding: 6px; }}
 QFrame#attention {{ background: {amber_bg}; border: 1px solid {amber_line}; border-radius: 12px; }}
 QFrame#ticket {{ background: {card}; border: 1px solid {line}; border-radius: 10px; }}
 QFrame#ticket:hover {{ border-color: {faint}; }}
@@ -409,7 +416,23 @@ class MainWindow(QMainWindow):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         row.addWidget(self.scroll, 1)
-        self.setCentralWidget(root)
+        # Tabs: the tickets (read-only), the flows of this PC, the marketplace (a GitLab repo).
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("mainTabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(root, "Tickets")
+        try:
+            from flows_ui import FlowsTab, MarketTab  # noqa: PLC0415 (it imports this module)
+            self.market_tab = MarketTab()
+            self.flows_tab = FlowsTab(self.market_tab)
+            self.market_tab.flows_tab = self.flows_tab
+            self.tabs.addTab(self.flows_tab, "Flows")
+            self.tabs.addTab(self.market_tab, "Marketplace")
+        except ImportError as e:  # the server files are not next to the app
+            self.flows_tab = self.market_tab = None
+            missing = label(f"The flows and the marketplace need the Flow server files: {e}", "empty", wrap=True)
+            self.tabs.addTab(missing, "Flows")
+        self.setCentralWidget(self.tabs)
 
         self.selected: tuple[str, str] | None = None
         self.detail_data: dict | None = None
