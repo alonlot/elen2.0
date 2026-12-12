@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the Ticket Progress GNOME extension, app and MCP server for the current user.
+# Install the Flow GNOME extension, app and MCP server for the current user.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -50,9 +50,10 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR" "$HOME/.local/bin" "$HOME/.local/share/applications" \
   "$HOME/.local/share/icons/hicolor/scalable/apps"
 cp -L "$REPO/app/src/"*.js "$REPO/app/src/"*.json "$APP_DIR/"
-sed "s|@APPDIR@|$APP_DIR|g" "$REPO/app/ticket-progress" > "$HOME/.local/bin/ticket-progress"
-chmod 755 "$HOME/.local/bin/ticket-progress"
-sed "s|@BIN@|$HOME/.local/bin/ticket-progress|g" "$REPO/app/data/$APP_ID.desktop" \
+sed "s|@APPDIR@|$APP_DIR|g" "$REPO/app/flow" > "$HOME/.local/bin/flow"
+chmod 755 "$HOME/.local/bin/flow"
+rm -f "$HOME/.local/bin/ticket-progress"  # the old name
+sed "s|@BIN@|$HOME/.local/bin/flow|g" "$REPO/app/data/$APP_ID.desktop" \
   > "$HOME/.local/share/applications/$APP_ID.desktop"
 cp "$REPO/app/data/$APP_ID.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/"
 gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
@@ -66,11 +67,11 @@ install -m 644 "$REPO/mcp/default-flows.json" "$MCP_DIR/default-flows.json"
 
 if command -v claude >/dev/null 2>&1; then
   say "Registering the MCP server with Claude Code (user scope)"
-  claude mcp remove --scope user ticket-progress >/dev/null 2>&1 || true
-  claude mcp add --scope user ticket-progress -- python3 "$MCP"
+  for old in ticket-progress flow; do claude mcp remove --scope user "$old" >/dev/null 2>&1 || true; done
+  claude mcp add --scope user flow -- python3 "$MCP"
 else
   say "Claude Code (claude) not found. Register the MCP server later with:"
-  echo "    claude mcp add --scope user ticket-progress -- python3 $MCP"
+  echo "    claude mcp add --scope user flow -- python3 $MCP"
 fi
 
 say "Default flows: adding the stages and flows that you do not have"
@@ -89,7 +90,7 @@ if ((API)) && command -v systemctl >/dev/null 2>&1; then
   mkdir -p "$UNIT_DIR"
   cat > "$UNIT_DIR/ticket-progress-api.service" <<UNIT
 [Unit]
-Description=Ticket Progress API for the tray app (127.0.0.1 only; the Windows app connects through SSH)
+Description=Flow API for the tray app (127.0.0.1 only; the Windows app connects through SSH)
 
 [Service]
 ExecStart=/usr/bin/env python3 $MCP api --port ${TICKET_PROGRESS_PORT:-47120}
@@ -108,10 +109,10 @@ fi
 if ((SERVER_ONLY)); then
   cat <<MSG
 
-Ticket Progress server is installed (server only).
+Flow server is installed (server only).
  - MCP server and hook: $MCP
  - API service for the tray app: 127.0.0.1:${TICKET_PROGRESS_PORT:-47120}  (token: python3 $MCP token)
- - In the Ticket Progress app on Windows, add this PC as an SSH host (see README.md, "Windows, SSH and Orca").
+ - In the Flow app on Windows, add this PC as an SSH host (see README.md, "Windows, SSH and Orca").
  - To keep the API service running when you are not logged in: sudo loginctl enable-linger "$(id -un)"
 MSG
   exit 0
@@ -121,21 +122,21 @@ gnome-extensions enable "$UUID" 2>/dev/null || true
 
 cat <<MSG
 
-Ticket Progress is installed.
+Flow is installed.
 
 Next steps:
  1. Log out and log in again (GNOME on Wayland loads new extensions only at login).
     Then run: gnome-extensions enable $UUID
  2. See the panel with a demo ticket:   python3 $MCP demo
     Remove it with the "Remove from panel" button.
-    The app: "Ticket Progress" in the app grid, or: ticket-progress --ticket DEMO-42
- 3. Make your flows: ticket-progress --flows   (or Ctrl+L in the app)
+    The app: "Flow" in the app grid, or: flow --ticket DEMO-42
+ 3. Make your flows: flow --flows   (or Ctrl+L in the app)
     Your flows are files in ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows/
-    Share and install flows, stages and skills: ticket-progress --market   (or Ctrl+M)
+    Share and install flows, stages and skills: flow --market   (or Ctrl+M)
     A marketplace server for your team: see marketplace/README.md
- 4. Copy the do-ticket skill to your repo (this does not replace your own skill):
-    cp -r $REPO/skills/do-ticket <your repo>/.claude/skills/
-    Then in Claude Code: /do-ticket PROJ-123   or   /do-ticket PROJ-123 profile small-change
+ 4. Copy the do-flow skill to your repo (this does not replace your own skill):
+    cp -r $REPO/skills/do-flow <your repo>/.claude/skills/
+    Then in Claude Code: /do-flow PROJ-123   or   /do-flow small-change PROJ-123
     To let Claude make flows: cp -r $REPO/skills/create-flow <your repo>/.claude/skills/
     Then: /create-flow a flow for bootloader fixes
     The skills of the default flows (lock the test, risk tier, grill the plan):
@@ -148,7 +149,7 @@ Next steps:
     T3 Code with its own Claude home does not read ~/.claude: add the hook to the project:
     python3 $MCP install-hook <your repo>/.claude/settings.json
  6. To stop the permission prompt for each tool call, add this rule to the
-    "permissions.allow" list in .claude/settings.json:  "mcp__ticket-progress"
+    "permissions.allow" list in .claude/settings.json:  "mcp__flow"
  7. The tray app (Windows and Linux) reads the tickets from the API service on
     127.0.0.1:${TICKET_PROGRESS_PORT:-47120}. See README.md, "Windows, SSH and Orca".
 MSG

@@ -1,15 +1,15 @@
-# Ticket Progress
+# Flow
 
 A GNOME Shell extension, a desktop app and an MCP server. Claude Code uses the MCP server to
-show the progress of a do-ticket run in the GNOME top panel and in the app. On **Windows**, a
+show the progress of a do-flow run in the GNOME top panel and in the app. On **Windows**, a
 native tray app named **Flow** shows the tickets of your PC and of Linux PCs that you use over SSH (with T3
 Code or Orca). See [Windows, SSH and Orca](#windows-ssh-and-orca). When T3 Code runs
 the Claude session, the ticket is linked to its T3 Code thread: one click opens that thread.
 
 The stages of the work come from **flow profiles** that you make in the app. Each profile is
 a flow: stages in an order. A stage can use a skill (for example grill-me or a Jira ticket
-skill) that tells Claude how to do it. `/do-ticket PROJ-123 profile small-change` uses the
-profile that you name, and `/do-ticket PROJ-123` uses the default profile.
+skill) that tells Claude how to do it. `/do-flow small-change PROJ-123` uses the
+profile that you name, and `/do-flow PROJ-123` uses the default profile.
 
 - A ring in the panel has one segment for each stage of the ticket's profile.
   Green = done, blue = in progress, amber = waiting for you, red = stopped or failed.
@@ -28,10 +28,10 @@ profile that you name, and `/do-ticket PROJ-123` uses the default profile.
 
 ![Flow profiles](docs/screenshots/flows.png)
 
-Open the flow editor with `ticket-progress --flows`, the "Flows" button in the app, or Ctrl+L.
+Open the flow editor with `flow --flows`, the "Flows" button in the app, or Ctrl+L.
 
 - **Profiles.** Each profile is one flow. Add, duplicate and delete profiles with the menu.
-  The star shows the **default profile**: the profile that do-ticket uses when you do not
+  The star shows the **default profile**: the profile that do-flow uses when you do not
   name one. The "Use it in Claude" row has the command to copy.
 - **Stages.** Each stage has a name, an icon, a short description, a skill, instructions and
   a "human gate" switch (Claude stops and waits for your approval).
@@ -140,14 +140,14 @@ When a ticket starts, the server saves a copy of the profile's stages in the tic
 change in the app does not change a ticket that runs. To use the new stages, start the
 ticket again with `reset`.
 
-See [docs/do-ticket-progress.md](docs/do-ticket-progress.md) for the skill.
+See [docs/do-flow.md](docs/do-flow.md) for the skill.
 
 ## Marketplace
 
 ![Marketplace](docs/screenshots/market.png)
 
 Share flows, stages and skills with your team, and install what other people share. The
-"Marketplace" tab is next to the "Flows" tab: `ticket-progress --market`, the store button
+"Marketplace" tab is next to the "Flows" tab: `flow --market`, the store button
 in the app, or Ctrl+M. The server is a separate program in [marketplace/](marketplace/README.md).
 
 - **Browse:** flows, stages and skills, with search and sort (popular, new, name).
@@ -163,7 +163,7 @@ in the app, or Ctrl+M. The server is a separate program in [marketplace/](market
   - The app asks first. It shows what it adds and what it replaces. If you already have a
     skill with the same name that is not from the marketplace, "Install" keeps your skill
     and "Replace" moves your folder to `~/.local/share/ticket-progress/skill-backups/`.
-  - An installed flow is a normal profile: `/do-ticket PROJ-123 profile embedded-tdd`.
+  - An installed flow is a normal profile: `/do-flow embedded-tdd PROJ-123`.
     Install it again to get a new version. Your changes to its stages are then replaced.
 - **Share:** "Share to marketplace…" in the profile menu and in the stage menu, or
   "My uploads" in the Marketplace tab. A check (a dry run on the server) shows the name, the
@@ -203,14 +203,14 @@ Each stage has its own icon. You choose it in the stage editor. The icon color s
 
 ![App](docs/screenshots/app.png)
 
-"Ticket Progress" in the app grid, or `ticket-progress --ticket <ID>` in a terminal. The
+"Flow" in the app grid, or `flow --ticket <ID>` in a terminal. The
 "Open in app" button in the panel popup opens it on that ticket.
 
 - A list of all tickets, and the full progress of one ticket: the flow profile, the time of each stage,
   each review round (click to expand), CI, acceptance criteria and the full activity log.
 - **Open in T3 Code** (top right, or Ctrl+T) opens the T3 Code thread that runs the ticket.
 - It reads the same state files as the panel and updates live. Light and dark style.
-- One instance: a second `ticket-progress --ticket X` shows ticket X in the open window.
+- One instance: a second `flow --ticket X` shows ticket X in the open window.
 - The flow editor: see [Flow profiles](#flow-profiles).
 - GTK 4 and libadwaita with GJS, the same as GNOME apps. Ubuntu 24.04 has all of it.
 
@@ -248,7 +248,7 @@ T3 Code thread
        (T3CODE_THREAD_ID)                                                   │ file monitor
                                                        ┌────────────────────┴───────────────────┐
                                                        ▼                                        ▼
-                                          GNOME Shell extension (panel)            Ticket Progress app
+                                          GNOME Shell extension (panel)            Flow app
                                                        └──── t3code://threads/<env>/<thread> ───┘
 ```
 
@@ -270,11 +270,11 @@ The script:
 1. Copies the extension to `~/.local/share/gnome-shell/extensions/ticket-progress@alonlot.github.io`
    and compiles its settings schema.
 2. Installs the app: `~/.local/share/ticket-progress/app`, the launcher
-   `~/.local/bin/ticket-progress`, the app-grid entry and the icon.
+   `~/.local/bin/flow`, the app-grid entry and the icon.
 3. Copies the MCP server to `~/.local/share/ticket-progress/ticket_progress_mcp.py`, with
    `default-flows.json` next to it.
 4. Registers the server with Claude Code (user scope):
-   `claude mcp add --scope user ticket-progress -- python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py`
+   `claude mcp add --scope user flow -- python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py`
 
 Then:
 
@@ -282,10 +282,10 @@ Then:
    Then run `gnome-extensions enable ticket-progress@alonlot.github.io`.
 2. See a demo ticket: `python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py demo`.
    Remove it with the "Remove from panel" button.
-3. **Copy the do-ticket skill to your repo:** `cp -r skills/do-ticket <repo>/.claude/skills/`.
+3. **Copy the do-flow skill to your repo:** `cp -r skills/do-flow <repo>/.claude/skills/`.
    Without it, Claude does not use the profiles or call the tools.
-   See [docs/do-ticket-progress.md](docs/do-ticket-progress.md).
-4. Add `"mcp__ticket-progress"` to `permissions.allow` in `.claude/settings.json`.
+   See [docs/do-flow.md](docs/do-flow.md).
+4. Add `"mcp__flow"` to `permissions.allow` in `.claude/settings.json`.
    Without it, Claude asks for permission on each tool call.
 
 Remove: `./uninstall.sh`.
@@ -365,7 +365,7 @@ file lock still apply.
 
 ## MCP tools
 
-| Tool | Use in the do-ticket flow |
+| Tool | Use in the do-flow flow |
 | --- | --- |
 | `flow_get` | The stages of a flow profile (or the default profile) in order, with the skill, the SKILL.md path, the instructions and the human gates. |
 | `flow_list` | All profiles and library stages (which profiles use each stage), the icons, the installed skills and the problems in the flow files. |

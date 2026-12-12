@@ -30,7 +30,7 @@ export class TicketStore {
             this._monitor = this._dir.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
             this._monitor.connect('changed', () => this._queueReload());
         } catch (e) {
-            console.error(`Ticket Progress: cannot watch ${path}: ${e.message}`);
+            console.error(`Flow: cannot watch ${path}: ${e.message}`);
         }
         this._queueReload(0);
     }
@@ -48,7 +48,7 @@ export class TicketStore {
             this._timer = 0;
             this._reload().catch(e => {
                 if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
-                    console.error(`Ticket Progress: reload failed: ${e.message}`);
+                    console.error(`Flow: reload failed: ${e.message}`);
             });
             return GLib.SOURCE_REMOVE;
         });
@@ -95,7 +95,7 @@ export class TicketStore {
                     throw e;
                 // A file can be removed between the list and the read. Skip it.
                 if (!e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                    console.warn(`Ticket Progress: skip ${name}: ${e.message}`);
+                    console.warn(`Flow: skip ${name}: ${e.message}`);
             }
         }));
         this._emit(generation, tickets);
@@ -119,7 +119,7 @@ export class TicketStore {
                 await this._dir.get_child(name).delete_async(GLib.PRIORITY_DEFAULT, this._cancellable);
             } catch (e) {
                 if (!e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                    console.error(`Ticket Progress: cannot remove ${name}: ${e.message}`);
+                    console.error(`Flow: cannot remove ${name}: ${e.message}`);
             }
         }
         // The answers and messages that the agent did not read (see app/src/inbox.js).

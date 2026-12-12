@@ -1,6 +1,6 @@
 ---
 name: grill-the-plan
-description: Designs a firmware change exactly (the files, every function with its signature, the types, the call flow, the context and the memory) as a YAML design file and a Markdown file that explains it, then helps the human grill the agent until the human understands exactly what will be done. Use in the grill-the-plan stage of do-ticket, or when the user asks to grill or review a plan before code is written.
+description: Designs a firmware change exactly (the files, every function with its signature, the types, the call flow, the context and the memory) as a YAML design file and a Markdown file that explains it, then helps the human grill the agent until the human understands exactly what will be done. Use in the grill-the-plan stage of do-flow, or when the user asks to grill or review a plan before code is written.
 ---
 # Grill the plan
 

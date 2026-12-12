@@ -1,15 +1,15 @@
 ---
 name: create-flow
-description: Makes or changes do-ticket flows - flow profiles (an ordered list of stages) and the stages in the stage library - with the ticket-progress MCP tools. Use when the user asks to create, design, change or review a flow, a flow profile, a stage or a workflow for do-ticket ("make a flow for bootloader fixes", "add a HIL test stage", "make a quick flow for doc changes").
+description: Makes or changes do-flow flows - flow profiles (an ordered list of stages) and the stages in the stage library - with the flow MCP tools. Use when the user asks to create, design, change or review a flow, a flow profile, a stage or a workflow for do-flow ("make a flow for bootloader fixes", "add a HIL test stage", "make a quick flow for doc changes").
 ---
 # Create a flow
 
-A **stage** is one step of the do-ticket work, for example "Plan" or "Bench test". Stages
+A **stage** is one step of the do-flow work, for example "Plan" or "Bench test". Stages
 are in a library. A **flow profile** is an ordered list of stage IDs. Many profiles can use
 the same stage, so a change to a stage changes all profiles that use it.
 
 The flows are files in `~/.config/ticket-progress/flows/` (see [reference.md](reference.md)).
-The Ticket Progress app shows a change at once. Use the MCP tools to write them: they check
+The Flow app shows a change at once. Use the MCP tools to write them: they check
 the data and do not overwrite by accident.
 
 ## 1. Read what exists
@@ -17,7 +17,7 @@ Call `flow_list`. It gives the profiles, the stages and the profiles that use ea
 the icons, the installed skills and the problems in the files. Use
 `include_instructions: true` when you must read the instructions of the stages.
 
-If the tools are not available, tell the user to connect the ticket-progress MCP server.
+If the tools are not available, tell the user to connect the flow MCP server.
 Only if the user agrees, edit the files directly with the format in reference.md, then run
 `python3 ~/.local/share/ticket-progress/ticket_progress_mcp.py check`.
 
@@ -66,8 +66,8 @@ and ask. If they do not agree, make a new stage with a new ID.
 ## 6. Tell the human
 - The profile ID, the stages in order, and which stages are gates.
 - The files that you wrote (the tool results give the paths).
-- How to use it: `/do-ticket <TICKET-ID> profile <profile-id>`.
-- They can change the order or the details in the app: `ticket-progress --flows`.
+- How to use it: `/do-flow <word> <TICKET-ID>`. The word comes from the profile name ("Bug fix" is `bug-fix`); the result of `profile_save` and the `command` in `flow_list` give it.
+- They can change the order or the details in the app: `flow --flows`.
 
 ## Rules
 - Do not delete a stage or a profile. Tell the human to do it in the app.

@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Start the Ticket Progress app. Usage: ticket-progress [--ticket ID] [--flows[=PROFILE]] [--market[=PAGE]]
-exec gjs -m "@APPDIR@/main.js" "$@"

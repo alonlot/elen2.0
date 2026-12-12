@@ -10,7 +10,7 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {STAGE_ICONS} from './icon-data.js';
-import {FlowStore, MAX_STAGES, guessIcon} from './flows.js';
+import {FlowStore, MAX_STAGES, flowWord, guessIcon} from './flows.js';
 import {MARKET_CSS, MarketView} from './market-view.js';
 import {findSkills, shortDescription, titleFromSkill} from './skills.js';
 import {gicon, hbox, img, lbl} from './ui.js';
@@ -552,13 +552,19 @@ class FlowsWindow extends Adw.Window {
 
         const info = new Adw.PreferencesGroup({title: 'Profile'});
         const name = new Adw.EntryRow({title: 'Name', text: p.name, show_apply_button: true});
-        name.connect('apply', () => store.updateProfile(id, {name: name.text}));
+        name.connect('apply', () => {
+            const err = store.updateProfile(id, {name: name.text});
+            if (err) {
+                this._toast(err);
+                name.text = store.profile(id).name;
+            }
+        });
         const desc = new Adw.EntryRow({title: 'Description', text: p.description, show_apply_button: true});
         desc.connect('apply', () => store.updateProfile(id, {description: desc.text}));
         info.add(name);
         info.add(desc);
         const def = new Adw.SwitchRow({title: 'Default profile',
-            subtitle: 'do-ticket uses this profile when you do not name a profile',
+            subtitle: 'do-flow uses this profile when you do not name a profile',
             active: id === store.defaultProfile});
         def.connect('notify::active', () => {
             if (def.active && id !== store.defaultProfile) {
@@ -569,8 +575,8 @@ class FlowsWindow extends Adw.Window {
             }
         });
         info.add(def);
-        const command = `/do-ticket PROJ-123 profile ${id}`;
-        const use = new Adw.ActionRow({title: 'Use it in Claude', subtitle: esc(command), subtitle_selectable: true});
+        const command = `/do-flow ${flowWord(p.name)} PROJ-123`;
+        const use = new Adw.ActionRow({title: 'Start it in Claude (a new name changes the word)', subtitle: esc(command), subtitle_selectable: true});
         use.add_css_class('property');
         use.add_suffix(iconButton('edit-copy-symbolic', 'Copy', () => {
             this.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(command));
@@ -852,7 +858,7 @@ class FlowsWindow extends Adw.Window {
         return this._market;
     }
 
-    // For tests and for "ticket-progress --flows <profile>".
+    // For tests and for "flow --flows <profile>".
     showProfile(id) {
         this._stack.visible_child_name = 'flows';
         if (id === '' || this._store.profile(id))

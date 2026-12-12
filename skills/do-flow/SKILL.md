@@ -1,23 +1,29 @@
 ---
-name: do-ticket
-description: Does one software ticket from requirements to a merge request that is ready for human review, with the stages of a flow profile. Use when the user asks to do, implement or fix a ticket, optionally with a named profile ("do FW-12 with profile small-change").
+name: do-flow
+description: Does one software ticket from requirements to a merge request that is ready for human review, with the stages of a flow profile. Use when the user writes /do-flow <flow> <TICKET> ("/do-flow bug-fix FW-12"), or asks to do, implement or fix a ticket with a flow.
+argument-hint: "<flow> <TICKET-ID>"
 ---
-# Do ticket
+# Do flow
 
-The stages of the work come from a **flow profile**. The human makes and orders the
-profiles in the Ticket Progress app (or with the create-flow skill). Do not change a flow
-while you do a ticket. The ticket-progress MCP tools give you the profile
-and show your progress in the GNOME panel.
+The human starts a flow with `/do-flow <flow> <TICKET-ID>`, for example
+`/do-flow bug-fix FW-12`. `<flow>` is the name of a flow profile as a word (the profile
+"Bug fix" is `bug-fix`). When the human renames a profile in the Flow app, the word changes.
+The stages of the work come from the profile. The human makes, renames, deletes and orders
+the profiles in the Flow app (or with the create-flow skill). Do not change a flow while you
+do a ticket. The flow MCP tools give you the profile and show your progress in Flow and in
+the GNOME panel.
+
+Arguments: $ARGUMENTS
 
 ## Start
-1. Find the profile. If the human names a profile ("profile small-change", "with the
-   firmware flow"), use it. Else, for a bug report propose `bug-fix`, and for a bootloader,
-   linker, startup, ISR, RTOS, OTA or crypto change propose `high-risk`, and ask. Else use
-   the default profile.
-2. Call `flow_get` with that profile (no profile = the default). It gives the stages in
+1. Find the flow and the ticket in the arguments. The ticket ID has the form `ABC-123`;
+   the other word is the flow. Only a ticket ID: for a bug report propose `bug-fix`, and for
+   a bootloader, linker, startup, ISR, RTOS, OTA or crypto change propose `high-risk`, and
+   ask. Else use the default profile (no flow). No ticket ID: ask for it.
+2. Call `flow_get` with the flow word (no flow = the default). It gives the stages in
    order. Each stage has a number, a name, a skill, `skill_path`, instructions and `gate`.
-   If the profile does not exist, the result lists the profiles: ask the human which one.
-3. Call `ticket_start` with the ticket ID, the title and the profile ID.
+   If the flow does not exist, the result lists the flows: ask the human which one.
+3. Call `ticket_start` with the ticket ID, the title and the profile ID from `flow_get`.
 4. After a restart or a context summary: call `ticket_get` with the ticket ID and
    continue from the saved state. The ticket keeps the stages that it started with.
    Call `flow_get` with the profile in `ticket_get` to read the instructions again.
@@ -96,7 +102,7 @@ back to Implement, fix the product code, and run again.
 - Show the command output or the log for each check that you say passed.
 - When a limit is reached, or a tool result says STOP: `ticket_needs_human` with the
   reason, tell the human in the chat, and wait.
-- If a ticket-progress tool fails, continue the work. The panel is not a gate.
+- If a flow tool fails, continue the work. The panel is not a gate.
 - In T3 Code, `ticket_start` links the ticket to the T3 Code thread. If its result says
   "no thread link" and you run in T3 Code, give `t3_thread_id` to `ticket_start`.
 - At the end of the last stage: `ticket_finish` with a summary of what was done and what

@@ -49,7 +49,7 @@ function openUrl(url) {
     try {
         Gio.AppInfo.launch_default_for_uri(url, global.create_app_launch_context(0, -1));
     } catch (e) {
-        console.error(`Ticket Progress: cannot open ${url}: ${e.message}`);
+        console.error(`Flow: cannot open ${url}: ${e.message}`);
     }
 }
 
@@ -89,7 +89,7 @@ class Ring extends St.DrawingArea {
 export const TicketIndicator = GObject.registerClass(
 class TicketIndicator extends PanelMenu.Button {
     _init(settings, actions) {
-        super._init(0.5, 'Ticket Progress', false);
+        super._init(0.5, 'Flow', false);
         this._settings = settings;
         this._actions = actions;
         this._tickets = [];
@@ -220,7 +220,7 @@ class TicketIndicator extends PanelMenu.Button {
             title.x_align = Clutter.ActorAlign.CENTER;
             empty.add_child(title);
             const hint = label('Claude shows a ticket here when it calls ticket_start ' +
-                'of the ticket-progress MCP server.', 'tp-dim tp-center', true);
+                'of the flow MCP server.', 'tp-dim tp-center', true);
             empty.add_child(hint);
             this._content.add_child(empty);
             return;

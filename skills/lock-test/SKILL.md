@@ -1,6 +1,6 @@
 ---
 name: lock-test
-description: Writes the failing tests of a firmware ticket before any product code, has the server run them to show that they fail for the correct reason, commits them alone and locks them with ticket_lock_tests. Use in the lock-test stage of do-ticket, after the plan is approved.
+description: Writes the failing tests of a firmware ticket before any product code, has the server run them to show that they fail for the correct reason, commits them alone and locks them with ticket_lock_tests. Use in the lock-test stage of do-flow, after the plan is approved.
 ---
 # Lock the test
 

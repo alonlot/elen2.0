@@ -1,5 +1,5 @@
-// Ticket Progress: shows the progress of a Claude Code do-ticket run in the panel.
-// Claude writes the progress with the ticket-progress MCP server into JSON files.
+// Flow: shows the progress of a Claude Code do-flow run in the panel.
+// Claude writes the progress with the flow MCP server into JSON files.
 // This extension only reads those files (and deletes one when you remove a ticket).
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -40,17 +40,17 @@ export default class TicketProgressExtension extends Extension {
         clearIconCache();
     }
 
-    // Start the Ticket Progress app on one ticket. A running app shows that ticket.
+    // Start the Flow app on one ticket. A running app shows that ticket.
     _openApp(id) {
         const launcher = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'ticket-progress']);
         if (!GLib.file_test(launcher, GLib.FileTest.IS_EXECUTABLE)) {
-            Main.notify('Ticket Progress', 'The app is not installed. Run install.sh from the repo.');
+            Main.notify('Flow', 'The app is not installed. Run install.sh from the repo.');
             return;
         }
         try {
             Gio.Subprocess.new([launcher, '--ticket', id], Gio.SubprocessFlags.NONE);
         } catch (e) {
-            Main.notify('Ticket Progress', `Cannot start the app: ${e.message}`);
+            Main.notify('Flow', `Cannot start the app: ${e.message}`);
         }
     }
 
@@ -62,14 +62,14 @@ export default class TicketProgressExtension extends Extension {
         else if (thread.webUrl)
             uri = thread.webUrl;
         if (!uri) {
-            Main.notify('Ticket Progress', 'Cannot open the T3 Code thread: the T3 Code desktop app ' +
+            Main.notify('Flow', 'Cannot open the T3 Code thread: the T3 Code desktop app ' +
                 `is not installed and the web address is not known.\nThread: ${thread.threadId}`);
             return;
         }
         try {
             Gio.AppInfo.launch_default_for_uri(uri, global.create_app_launch_context(0, -1));
         } catch (e) {
-            Main.notify('Ticket Progress', `Cannot open the T3 Code thread: ${e.message}`);
+            Main.notify('Flow', `Cannot open the T3 Code thread: ${e.message}`);
         }
     }
 

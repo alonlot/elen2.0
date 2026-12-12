@@ -78,7 +78,7 @@ function openWebUrl(window, url) {
 export const TicketWindow = GObject.registerClass(
 class TicketWindow extends Adw.ApplicationWindow {
     _init(app) {
-        super._init({application: app, title: 'Ticket Progress', default_width: 1120, default_height: 860});
+        super._init({application: app, title: 'Flow', default_width: 1120, default_height: 860});
         this._tickets = [];
         this._selectedId = null;
         this._rows = new Map();
@@ -122,7 +122,7 @@ class TicketWindow extends Adw.ApplicationWindow {
             paintable: Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
                 .lookup_by_gicon(gicon('ticket', 'muted'), 128, 1, Gtk.TextDirection.NONE, 0),
             title: 'No ticket yet',
-            description: 'Claude shows a ticket here when it calls ticket_start of the ticket-progress MCP server.',
+            description: 'Claude shows a ticket here when it calls ticket_start of the flow MCP server.',
         });
         this._sideStack = new Gtk.Stack();
         this._sideStack.add_named(new Gtk.ScrolledWindow({child: this._list, vexpand: true}), 'list');

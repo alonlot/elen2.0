@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Start the Flow app. Usage: flow [--ticket ID] [--flows[=PROFILE]] [--market[=PAGE]]
+exec gjs -m "@APPDIR@/main.js" "$@"

@@ -1,4 +1,4 @@
-"""Tests for the Ticket Progress MCP server. Run: python3 -m unittest discover mcp"""
+"""Tests for the Flow MCP server. Run: python3 -m unittest discover mcp"""
 
 import json
 import os
@@ -426,7 +426,7 @@ class FlowTest(Base):
     def test_unknown_profile(self):
         text, is_error = tp.call_tool("flow_get", {"profile": "nope"})
         self.assertTrue(is_error)
-        self.assertIn("firmware (Firmware ticket)", text)
+        self.assertIn("firmware-ticket (Firmware ticket)", text)
         text, is_error = self.call("ticket_start", profile="nope")
         self.assertTrue(is_error)
         self.assertFalse((self.dir / "T-1.json").exists())
@@ -551,6 +551,38 @@ class FlowFilesTest(Base):
         check = json.loads(self.ok("flow_check"))
         self.assertFalse(check["ok"])
 
+    def test_flow_word_starts_a_flow_and_delete(self):
+        self.assertEqual(tp.flow_word("Bug fix (small)"), "bug-fix-small")
+        self.ok("profile_save", id="bfx", name="Bench fix", stages=["requirements"])
+        self.assertEqual(json.loads(self.ok("flow_get", profile="bench-fix"))["profile"], "bfx")
+        self.assertEqual(json.loads(self.ok("flow_get", profile="Bench Fix"))["profile"], "bfx")
+        self.assertEqual(json.loads(self.ok("flow_list"))["profiles"]["bfx"]["command"], "/do-flow bench-fix")
+        # Two profiles cannot start with the same word.
+        text, err = self.call("profile_save", id="other", name="bench  FIX", stages=["requirements"])
+        self.assertTrue(err)
+        self.assertIn("/do-flow bench-fix", text)
+        # A new name gives a new word. The name wins over an ID.
+        self.ok("profile_save", id="bfx", name="Hot fix", stages=["requirements"], replace=True)
+        self.assertEqual(json.loads(self.ok("flow_get", profile="hot-fix"))["profile"], "bfx")
+        self.ok("profile_save", id="firmware2", name="bfx", stages=["requirements"])
+        self.assertEqual(json.loads(self.ok("flow_get", profile="bfx"))["profile"], "firmware2")
+        # A ticket can start with the word.
+        self.ok("ticket_start", profile="hot-fix")
+        self.assertEqual(self.state()["profile"]["id"], "bfx")
+        self.ok("ticket_start", profile="hot-fix")  # the same profile again: no error
+        # Delete: the stages stay; the default moves; the last profile stays.
+        tp.call_tool("profile_save", {"id": "bfx", "name": "Hot fix", "stages": ["requirements"],
+                                      "replace": True, "make_default": True})
+        self.assertIn("default profile is now", tp.profile_delete("bfx"))
+        self.assertTrue(self.call("flow_get", profile="hot-fix")[1])
+        self.assertIn("requirements", tp.load_flows()[0]["stages"])
+        for pid in list(tp.load_flows()[0]["profiles"])[:-1]:
+            tp.profile_delete(pid)
+        with self.assertRaises(tp.ToolError):
+            tp.profile_delete(next(iter(tp.load_flows()[0]["profiles"])))
+        with self.assertRaises(tp.ToolError):
+            tp.profile_delete("no-such")
+
     def test_create_stage_and_profile(self):
         skill = self.dir / "claude" / "skills" / "bench" / "SKILL.md"
         skill.parent.mkdir(parents=True)
@@ -565,7 +597,7 @@ class FlowFilesTest(Base):
                 gate=True, icon="chip")
         text = self.ok("profile_save", id="bench", name="Bench", stages=["requirements", "hil"],
                        make_default=True)
-        self.assertIn("/do-ticket <TICKET> profile bench", text)
+        self.assertIn("/do-flow bench <TICKET>", text)
         flows, _ = tp.load_flows()
         self.assertEqual(flows["default_profile"], "bench")
         self.assertEqual(flows["stages"]["hil"]["name"], "Again")
@@ -749,7 +781,7 @@ class HookTest(Base):
 
     def test_blocks_changes_only_while_the_human_must_answer(self):
         # The session is linked to the ticket by its ticket tool calls.
-        self.assertFalse(self.denied("mcp__ticket-progress__ticket_step", ticket_id="T-1"))
+        self.assertFalse(self.denied("mcp__flow__ticket_step", ticket_id="T-1"))
         self.assertEqual(tp.session_ticket("sess-1"), "T-1")
         self.assertIn("no stage of ticket T-1 is active", self.hook("Edit")["permissionDecisionReason"])
         self.ok("ticket_step", step=1, status="active")
@@ -761,8 +793,8 @@ class HookTest(Base):
         self.assertIn("q1", out["permissionDecisionReason"])
         self.assertIn("ticket_wait_answer", out["permissionDecisionReason"])
         for tool in ("Read", "Grep", "Glob", "WebSearch", "TodoWrite", "AskUserQuestion",
-                     "mcp__ticket-progress__ticket_wait_answer",
-                     "mcp__plugin_tp_ticket-progress__ticket_messages"):
+                     "mcp__flow__ticket_wait_answer",
+                     "mcp__plugin_tp_flow__ticket_messages"):
             self.assertFalse(self.denied(tool), tool)
         # Another session (no ticket) is not affected.
         self.assertFalse(self.denied("Edit", session="other"))
@@ -773,7 +805,7 @@ class HookTest(Base):
         self.assertFalse(self.denied("Edit"))
 
     def test_a_chat_reply_is_the_answer(self):
-        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        self.hook("mcp__flow__ticket_step", ticket_id="T-1")
         gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
         for n in range(1, gate):
             self.ok("ticket_step", step=n, status="active")
@@ -798,7 +830,7 @@ class HookTest(Base):
         return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
     def gate(self):
-        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        self.hook("mcp__flow__ticket_step", ticket_id="T-1")
         gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
         for n in range(1, gate):
             self.ok("ticket_step", step=n, status="active")
@@ -827,7 +859,7 @@ class HookTest(Base):
         self.assertEqual(self.post_ask({"questions": [{"question": "x"}], "answers": {"x": "y"}}), "")
 
     def test_native_answer_forms(self):
-        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        self.hook("mcp__flow__ticket_step", ticket_id="T-1")
         self.ok("ticket_step", step=1, status="active")
         text = self.ok("ticket_ask", question="Which UARTs?", choices=["UART1", "UART2", "UART3"], multi=True)
         self.assertIn("AskUserQuestion", text)
@@ -849,7 +881,7 @@ class HookTest(Base):
         self.assertIn("test on the bench", out)
 
     def test_stages_go_in_order(self):
-        self.hook("mcp__ticket-progress__ticket_start", ticket_id="T-1")
+        self.hook("mcp__flow__ticket_start", ticket_id="T-1")
         text, err = self.call("ticket_step", step=2, status="active")
         self.assertTrue(err)
         self.assertIn("Step 1 (Requirements) is not done", text)
@@ -877,7 +909,7 @@ class HookTest(Base):
 
     def test_bad_input_lets_the_call_go_on(self):
         for data in ({}, {"hook_event_name": "PreToolUse", "session_id": "../x", "tool_name": "Edit"},
-                     {"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "mcp__ticket-progress__x",
+                     {"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "mcp__flow__x",
                       "tool_input": {"ticket_id": "../../etc"}}):
             self.assertEqual(tp.hook_decision(data), "")
         self.assertFalse((self.dir / ".sessions" / "s").exists())
@@ -965,7 +997,7 @@ class LockTest(Base):
         return bool(out) and out["permissionDecision"] == "deny"
 
     def test_locked_tests_cannot_change(self):
-        self.hook("mcp__ticket-progress__ticket_step", ticket_id="T-1")
+        self.hook("mcp__flow__ticket_step", ticket_id="T-1")
         text, err = self.call("ticket_lock_tests", files=["tests/test_uart.c"])
         self.assertTrue(err)  # no active stage
         self.ok("ticket_step", step=1, status="active")

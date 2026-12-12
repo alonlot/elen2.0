@@ -1,6 +1,6 @@
 ---
 name: risk-tier
-description: Gives the risk tier (high, medium or low) of a firmware change from path rules, with a script, not by judgment. Use in the scope-and-risk stage of do-ticket, before a plan, and again on the real diff before the merge request.
+description: Gives the risk tier (high, medium or low) of a firmware change from path rules, with a script, not by judgment. Use in the scope-and-risk stage of do-flow, before a plan, and again on the real diff before the merge request.
 ---
 # Risk tier
 
@@ -30,7 +30,7 @@ The output is JSON: the tier, and for each file its tier and the rule that match
   protected by CODEOWNERS.
 - **high** and the ticket does not use the `high-risk` flow profile: call
   `ticket_needs_human`. Tell the human to start again with
-  `/do-ticket <TICKET-ID> profile high-risk`.
+  `/do-flow high-risk <TICKET-ID>`.
 - The real diff gives a higher tier than the planned files: call `ticket_needs_human`. The
   change grew out of its plan.
 

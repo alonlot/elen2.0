@@ -141,7 +141,7 @@ export class MarketClient {
         if (status < 200 || status >= 300)
             throw new MarketError(status, typeof data?.error === 'string' ? data.error : `The server answered ${status}.`);
         if (!data || typeof data !== 'object')
-            throw new MarketError(status, `${this.url} is not a Ticket Progress marketplace (the answer is not JSON).`);
+            throw new MarketError(status, `${this.url} is not a Flow marketplace (the answer is not JSON).`);
         return data;
     }
 

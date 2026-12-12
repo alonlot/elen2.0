@@ -1,4 +1,4 @@
-# Remove Ticket Progress on Windows (server, hook, the Flow app, shortcuts). The ticket state in
+# Remove Flow on Windows (server, hook, the Flow app, shortcuts). The ticket state in
 # %LOCALAPPDATA%\ticket-progress\state and your flows in %APPDATA%\ticket-progress stay.
 $ErrorActionPreference = "Continue"
 $Dest = Join-Path $env:LOCALAPPDATA "ticket-progress"
@@ -12,14 +12,14 @@ if (Test-Path $Mcp) {
     $py = if (Get-Command py -ErrorAction SilentlyContinue) { @("py", "-3") } else { @("python") }
     & $py[0] @($py | Select-Object -Skip 1) $Mcp remove-hook
 }
-if (Get-Command claude -ErrorAction SilentlyContinue) { & claude mcp remove --scope user ticket-progress 2>$null | Out-Null }
+if (Get-Command claude -ErrorAction SilentlyContinue) { foreach ($old in 'ticket-progress', 'flow') { & claude mcp remove --scope user $old 2>$null | Out-Null } }
 foreach ($path in @(
         (Join-Path ([Environment]::GetFolderPath("Programs")) "Flow.lnk"),
         (Join-Path ([Environment]::GetFolderPath("Startup")) "Flow.lnk"),
-        (Join-Path ([Environment]::GetFolderPath("Programs")) "Ticket Progress.lnk"),
-        (Join-Path ([Environment]::GetFolderPath("Startup")) "Ticket Progress.lnk"))) {
+        (Join-Path ([Environment]::GetFolderPath("Programs")) "Flow.lnk"),
+        (Join-Path ([Environment]::GetFolderPath("Startup")) "Flow.lnk"))) {
     Remove-Item -Force -ErrorAction SilentlyContinue $path
 }
 Remove-Item -Force -ErrorAction SilentlyContinue $Mcp, (Join-Path $Dest "default-flows.json")
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $Dest "tray")
-Write-Host "Ticket Progress is removed. The tickets ($Dest\state) and the flows ($env:APPDATA\ticket-progress) stay."
+Write-Host "Flow is removed. The tickets ($Dest\state) and the flows ($env:APPDATA\ticket-progress) stay."

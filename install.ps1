@@ -1,4 +1,4 @@
-# Install Ticket Progress on Windows for the current user: the MCP server, the gate hook and the
+# Install Flow on Windows for the current user: the MCP server, the gate hook and the
 # native tray app Flow. Run in PowerShell from the repository folder:
 #     powershell -ExecutionPolicy Bypass -File .\install.ps1
 # Options:
@@ -53,11 +53,11 @@ Copy-Item -Force (Join-Path $Repo "mcp\default-flows.json") (Join-Path $Dest "de
 
 if (Get-Command claude -ErrorAction SilentlyContinue) {
     Say "Registering the MCP server with Claude Code (user scope)"
-    & claude mcp remove --scope user ticket-progress 2>$null | Out-Null
-    & claude mcp add --scope user ticket-progress -- "$Python" "$Mcp"
+    foreach ($old in 'ticket-progress', 'flow') { & claude mcp remove --scope user $old 2>$null | Out-Null }
+    & claude mcp add --scope user flow -- "$Python" "$Mcp"
 } else {
     Say "Claude Code (claude) not found. Register the MCP server later with:"
-    Write-Host "    claude mcp add --scope user ticket-progress -- `"$Python`" `"$Mcp`""
+    Write-Host "    claude mcp add --scope user flow -- `"$Python`" `"$Mcp`""
 }
 
 Say "Default flows: adding the stages and flows that you do not have"
@@ -84,9 +84,9 @@ if (-not $NoApp) {
     if (-not (Test-Path $Pythonw)) { $Pythonw = $Python }
     $Script = Join-Path $TrayDir "ticket_progress_tray.py"
     $shell = New-Object -ComObject WScript.Shell
-    # The app was named "Ticket Progress" before: remove the old shortcuts.
+    # The app was named "Flow" before: remove the old shortcuts.
     foreach ($old in @([Environment]::GetFolderPath("Programs"), [Environment]::GetFolderPath("Startup"))) {
-        Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $old "Ticket Progress.lnk")
+        Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $old "Flow.lnk")
     }
     $links = @(Join-Path ([Environment]::GetFolderPath("Programs")) "Flow.lnk")
     if (-not $NoStartup) { $links += Join-Path ([Environment]::GetFolderPath("Startup")) "Flow.lnk" }
@@ -103,7 +103,7 @@ if (-not $NoApp) {
 
 Write-Host @"
 
-Ticket Progress is installed (the app is named Flow).
+Flow is installed (the app is named Flow).
 
 Next steps:
  1. Start "Flow" from the Start menu. It starts the API service of this PC by itself.
@@ -113,6 +113,6 @@ Next steps:
       (put your key in the ssh-agent service: Start-Service ssh-agent; ssh-add)
     - In the app: Hosts > Add > the SSH target, for example user@linux-pc
  3. Copy the skills to your repository:
-    Copy-Item -Recurse "$Repo\skills\do-ticket" <your repo>\.claude\skills\
+    Copy-Item -Recurse "$Repo\skills\do-flow" <your repo>\.claude\skills\
  4. The test command of a repository: one line in <repo>\.claude\test-command. It runs in Git Bash.
 "@

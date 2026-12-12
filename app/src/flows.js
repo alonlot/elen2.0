@@ -2,7 +2,7 @@
 //
 // The flows folder (flowfiles.js has the file format; the MCP server and agents use the
 // same files). In memory, the data is:
-//   default_profile  the profile that do-ticket uses when the human names none
+//   default_profile  the profile that do-flow uses when the human names none
 //   skill_dirs       more folders to look for skills in
 //   stages           {id: {name, icon, description, skill, skill_path, gate, instructions, source}}
 //   profiles         {id: {name, description, stages: [stage id, ...], notes, source}}   (the order of the flow)
@@ -103,6 +103,12 @@ export function normalize(raw) {
 }
 
 // A new ID from a name: "Grill me!" -> "grill-me", "grill-me-2" when it is taken.
+// The word that starts a flow: "/do-flow <word> <TICKET>". It comes from the profile name,
+// so a new name gives a new word. The same rule as flow_word in the MCP server.
+export function flowWord(name) {
+    return String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+}
+
 export function makeId(name, taken) {
     const base = (String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-')
         .replace(/^-+|-+$/g, '').slice(0, 56)) || 'item';
@@ -193,7 +199,7 @@ export class FlowStore {
                 m.connect('changed', () => this._changedOnDisk());
                 this._monitors.push(m);
             } catch (e) {
-                console.error(`Ticket Progress: cannot watch ${dir}: ${e.message}`);
+                console.error(`Flow: cannot watch ${dir}: ${e.message}`);
             }
         }
         this._watching = this.folderExists;
@@ -296,7 +302,7 @@ export class FlowStore {
                     Gio.File.new_for_path(this._legacy).move(Gio.File.new_for_path(`${this._legacy}.migrated`),
                         Gio.FileCopyFlags.OVERWRITE, null, null);
                 } catch (e) {
-                    console.error(`Ticket Progress: cannot rename ${this._legacy}: ${e.message}`);
+                    console.error(`Flow: cannot rename ${this._legacy}: ${e.message}`);
                 }
             }
             this._watch();
@@ -346,7 +352,12 @@ export class FlowStore {
     addProfile(name = 'New flow', stages = [], extra = {}) {
         const taken = new Set(this.profileIds());
         const id = extra.id && ID_RE.test(extra.id) && !taken.has(extra.id) ? extra.id : makeId(extra.id || name, taken);
-        this.data.profiles[id] = withSource({name: text(name, 80) || id, description: text(extra.description, 300),
+        // Each profile has its own /do-flow word: "New flow", "New flow 2", ...
+        const base = flowWord(text(name, 76)) ? text(name, 76) : id;  // a name with no letters: the ID
+        let unique = base;
+        for (let n = 2; this.flowWordClash(id, unique); n++)
+            unique = `${base} ${n}`;
+        this.data.profiles[id] = withSource({name: unique, description: text(extra.description, 300),
             stages: stages.filter(s => this.stage(s)).slice(0, MAX_STAGES), notes: ''}, extra.source);
         if (!this.data.default_profile)
             this.data.default_profile = id;
@@ -370,12 +381,26 @@ export class FlowStore {
         return true;
     }
 
+    // Another profile that starts with the same /do-flow word as this name, or null.
+    flowWordClash(id, name) {
+        const word = flowWord(name);
+        if (!word)
+            return '(no letters)';
+        return this.profileIds().find(o => o !== id && flowWord(this.profile(o).name) === word) ?? null;
+    }
+
+    // Returns '' or the reason why the change was refused.
     updateProfile(id, fields) {
         const p = this.profile(id);
         if (!p)
-            return;
-        if (typeof fields.name === 'string' && fields.name.trim())
+            return 'No such profile.';
+        if (typeof fields.name === 'string' && fields.name.trim()) {
+            const clash = this.flowWordClash(id, fields.name.trim());
+            if (clash)
+                return clash === '(no letters)' ? 'The name must have letters or digits.'
+                    : `The profile "${this.profile(clash).name}" already starts with /do-flow ${flowWord(fields.name)}.`;
             p.name = fields.name.trim().slice(0, 80);
+        }
         if (typeof fields.description === 'string')
             p.description = fields.description.trim().slice(0, 300);
         if (Array.isArray(fields.stages))
@@ -385,6 +410,7 @@ export class FlowStore {
             withSource(p, fields.source);
         }
         this.save();
+        return '';
     }
 
     setDefault(id) {

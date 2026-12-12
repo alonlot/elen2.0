@@ -1,4 +1,4 @@
-// The icon set of Ticket Progress. 24x24 line icons with a 2 px stroke and round caps.
+// The icon set of Flow. 24x24 line icons with a 2 px stroke and round caps.
 // Class "d" = soft duotone fill (25 % of the color). Class "f" = solid fill.
 // No GNOME imports here, so the icons can also be drawn outside the shell (preview script).
 
@@ -14,7 +14,7 @@ export const STATUS_HEX = {
 };
 
 export const ICONS = {
-    // ---- the 10 do-ticket steps ----
+    // ---- the 10 do-flow steps ----
     // 1. Requirements: speech bubble with a question mark (grill-me)
     requirements: '<path class="d" d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/>' +
         '<path d="M9.6 8.4a2.4 2.4 0 1 1 3.3 2.2c-.6.3-.9.7-.9 1.3v.3"/><path d="M12 14.6v.01"/>',

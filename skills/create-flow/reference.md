@@ -2,7 +2,7 @@
 
 The folder is `$XDG_CONFIG_HOME/ticket-progress/flows/` (normally
 `~/.config/ticket-progress/flows/`). Set `TICKET_PROGRESS_FLOWS_DIR` to use another folder.
-The Ticket Progress app, the MCP server and agents read and write the same files.
+The Flow app, the MCP server and agents read and write the same files.
 
 ```text
 flows/

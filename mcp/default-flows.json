@@ -109,7 +109,7 @@
    "skill": "risk-tier",
    "skill_path": "",
    "gate": false,
-   "instructions": "List the files that the change will touch, new files too. Run the risk-tier skill on this list and save the tier with ticket_log. If the tier is high and this ticket does not use the high-risk profile: call ticket_needs_human and tell the human to start again with /do-ticket <TICKET-ID> profile high-risk. No rules file: ask the human for the tier with ticket_ask. Never change the rules file."
+   "instructions": "List the files that the change will touch, new files too. Run the risk-tier skill on this list and save the tier with ticket_log. If the tier is high and this ticket does not use the high-risk profile: call ticket_needs_human and tell the human to start again with /do-flow high-risk <TICKET-ID>. No rules file: ask the human for the tier with ticket_ask. Never change the rules file."
   },
   "grill-the-plan": {
    "name": "Grill the plan",
@@ -169,7 +169,7 @@
  "profiles": {
   "firmware": {
    "name": "Firmware ticket",
-   "description": "The full do-ticket flow with review loop, CI and hardware test.",
+   "description": "The full do-flow flow with review loop, CI and hardware test.",
    "stages": [
     "requirements",
     "jira-ticket",

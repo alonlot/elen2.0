@@ -1,5 +1,5 @@
-// Ticket Progress app: a full window for the tickets that Claude Code reports with
-// the ticket-progress MCP server. Same state files as the GNOME Shell extension.
+// Flow app: a full window for the tickets that Claude Code reports with
+// the flow MCP server. Same state files as the GNOME Shell extension.
 //
 // Run: gjs -m main.js [--ticket ID]
 import Adw from 'gi://Adw?version=1';
@@ -24,7 +24,7 @@ class TicketApp extends Adw.Application {
             'Open the flow editor (on this profile, or "stages" for the stage library)', 'PROFILE');
         this.add_main_option('market', 'm'.charCodeAt(0), GLib.OptionFlags.OPTIONAL_ARG, GLib.OptionArg.STRING,
             'Open the marketplace (flow, stage, skill, mine or account)', 'PAGE');
-        GLib.set_application_name('Ticket Progress');
+        GLib.set_application_name('Flow');
 
         const quit = new Gio.SimpleAction({name: 'quit'});
         quit.connect('activate', () => this.quit());
@@ -65,7 +65,7 @@ class TicketApp extends Adw.Application {
         this._flows.showMarket(category);
     }
 
-    // Called in the first instance, also when a second "ticket-progress --ticket X" starts.
+    // Called in the first instance, also when a second "flow --ticket X" starts.
     vfunc_command_line(commandLine) {
         const options = commandLine.get_options_dict();
         const ticket = options.lookup_value('ticket', null)?.unpack() ?? null;

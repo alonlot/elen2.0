@@ -11,7 +11,7 @@ const tmp = GLib.dir_make_tmp('tp-flows-XXXXXX');
 const path = (...p) => GLib.build_filenamev([tmp, ...p]);
 
 const Files = await import('../src/flowfiles.js');
-const {FlowStore} = await import('../src/flows.js');
+const {FlowStore, flowWord} = await import('../src/flows.js');
 
 let failed = 0;
 let passed = 0;
@@ -225,6 +225,32 @@ print(tp.call_tool("profile_save", {"id": "agent-flow", "name": "Agent flow", "s
     store.destroy();
 }
 
+// ---- the /do-flow word comes from the name; rename and delete ----
+{
+    useHome('word');
+    const store = new FlowStore(null);
+    ok(flowWord('Bug fix (small)') === 'bug-fix-small', 'flowWord');
+    const stage = store.stageIds()[0];
+    const a = store.addProfile('Quick fix', [stage]);
+    const b = store.addProfile('Quick fix', [stage]);
+    ok(store.profile(b).name === 'Quick fix 2', 'a second profile gets its own word');
+    ok(store.addProfile('???', [stage]) && true, 'a name with no letters does not hang');
+    ok(/already starts with \/do-flow quick-fix/.test(store.updateProfile(b, {name: 'quick  FIX'})), 'a clash is refused');
+    ok(store.updateProfile(a, {name: 'Hot fix'}) === '', 'rename');
+    store.destroy();
+    let r = JSON.parse(py(`print(json.dumps(tp.call_tool('flow_get', {'profile': 'hot-fix'})))`));
+    ok(!r[1] && JSON.parse(r[0]).profile === a, `the server finds the flow by its new word: ${r[0]}`);
+    ok(store.updateProfile(b, {name: 'Quick fix'}) === '', 'the free word can be used again');
+    r = JSON.parse(py(`print(json.dumps(tp.call_tool('flow_get', {'profile': 'quick-fix'})))`));
+    ok(!r[1] && JSON.parse(r[0]).profile === b, 'the word follows the name, not the old ID');
+    r = JSON.parse(py(`print(json.dumps(tp.call_tool('flow_get', {'profile': 'no-such-flow'})))`));
+    ok(r[1] && r[0].includes('hot-fix (Hot fix)'), `the error lists the words: ${r[0]}`);
+    const again = new FlowStore(null);
+    ok(again.deleteProfile(a), 'delete');
+    again.destroy();
+    r = JSON.parse(py(`print(json.dumps(tp.call_tool('flow_get', {'profile': 'hot-fix'})))`));
+    ok(r[1], 'the deleted flow cannot start');
+}
 GLib.spawn_command_line_sync(`rm -rf ${GLib.shell_quote(tmp)}`);
 print(`${passed} passed, ${failed} failed`);
 System.exit(failed ? 1 : 0);

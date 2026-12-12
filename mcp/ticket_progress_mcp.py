@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ticket Progress MCP server.
+"""Flow MCP server.
 
 Claude Code calls the tools of this server while it does a ticket with the
-do-ticket skill. Each tool writes the ticket state to one JSON file:
+do-flow skill. Each tool writes the ticket state to one JSON file:
 
     $XDG_STATE_HOME/ticket-progress/<TICKET-ID>.json   (default ~/.local/state/...)
 
-The GNOME Shell extension "Ticket Progress" watches that folder and shows the
+The GNOME Shell extension "Flow" watches that folder and shows the
 progress in the top panel. The server and the extension share only these files,
 so the extension can restart and the server can stop without data loss.
 
@@ -59,12 +59,12 @@ if IS_WINDOWS:
 else:
     import fcntl
 
-SERVER_NAME = "ticket-progress"
+SERVER_NAME = "flow"
 SERVER_VERSION = "1.1.0"
 STATE_VERSION = 1
 LATEST_PROTOCOL = "2025-06-18"
 
-# The 10 steps of the do-ticket skill. "gate" = a human must approve.
+# The 10 steps of the do-flow skill. "gate" = a human must approve.
 # Used only when no flows file can be read.
 DO_TICKET_STEPS = [
     ("Requirements", False),
@@ -291,10 +291,10 @@ STAGE_ICONS = (
 def builtin_flows() -> dict:
     ids = [re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") for name, _ in DO_TICKET_STEPS]
     return {
-        "default_profile": "do-ticket",
+        "default_profile": "do-flow",
         "stages": {i: {"name": name, "icon": "", "gate": gate}
                    for i, (name, gate) in zip(ids, DO_TICKET_STEPS)},
-        "profiles": {"do-ticket": {"name": "Do ticket", "stages": ids}},
+        "profiles": {"do-flow": {"name": "Do flow", "stages": ids}},
     }
 
 
@@ -645,15 +645,34 @@ def _mkdirs(path: Path) -> Path:
     return path
 
 
+def flow_word(name: str) -> str:
+    """The word that starts a flow: "/do-flow <word> <TICKET>". It comes from the profile name,
+    so a new name gives a new word. "Bug fix (small)" -> "bug-fix-small"."""
+    return re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:64]
+
+
+def find_profile_id(flows: dict, wanted: Any) -> str | None:
+    """The profile ID for a flow word (from the name) or an ID, or None. The name wins: when
+    the human renames a profile, the new word starts it, and the ID is only a fallback."""
+    if not isinstance(wanted, str) or not wanted.strip():
+        return None
+    word = flow_word(wanted)
+    hits = [p for p, v in flows["profiles"].items() if word and flow_word(v["name"]) == word]
+    if len(hits) == 1:
+        return hits[0]
+    return wanted if wanted in flows["profiles"] else None
+
+
 def get_profile(profile_id: Any = None) -> tuple[str, dict, dict]:
-    """(profile id, profile, flows). No id = the default profile."""
+    """(profile id, profile, flows). No id = the default profile. A name also works."""
     flows, _ = load_flows()
     if profile_id in (None, ""):
         profile_id = flows["default_profile"]
-    if not isinstance(profile_id, str) or profile_id not in flows["profiles"]:
-        names = ", ".join(f"{p} ({v['name']})" for p, v in flows["profiles"].items())
-        raise ToolError(f"There is no flow profile {profile_id!r}. Profiles: {names}.")
-    return profile_id, flows["profiles"][profile_id], flows
+    found = find_profile_id(flows, profile_id)
+    if not found:
+        names = ", ".join(f"{flow_word(v['name'])} ({v['name']})" for v in flows["profiles"].values())
+        raise ToolError(f"There is no flow profile {profile_id!r}. Start a flow with one of: {names}.")
+    return found, flows["profiles"][found], flows
 
 
 def profile_steps(profile: dict, stages: dict) -> list[dict]:
@@ -863,7 +882,7 @@ def tool_ticket_start(args: dict) -> str:
     old = None if reset else read_ticket(ticket_id)
     if old is not None:
         old_profile = (old.get("profile") or {}).get("id", "")
-        if wanted and wanted != old_profile:
+        if wanted and (find_profile_id(load_flows()[0], wanted) or wanted) != old_profile:
             raise ToolError(
                 f"Ticket {ticket_id} already uses the flow profile {old_profile or 'of an old version'!r}. "
                 "To do it again with another profile, call ticket_start with reset=true.")
@@ -1012,7 +1031,8 @@ def tool_flow_list(args: dict) -> str:
         "folder": str(flows_dir()),
         "read_from": where,
         "default_profile": flows["default_profile"],
-        "profiles": {pid: {"name": pr["name"], "description": pr["description"], "stages": pr["stages"],
+        "profiles": {pid: {"name": pr["name"], "command": f"/do-flow {flow_word(pr['name'])}",
+                           "description": pr["description"], "stages": pr["stages"],
                            **({"from_marketplace": True} if pr.get("source") else {})}
                      for pid, pr in flows["profiles"].items()},
         "stages": {sid: {"name": st["name"], "icon": st["icon"], "description": st["description"],
@@ -1088,6 +1108,12 @@ def tool_profile_save(args: dict) -> str:
     if len(order) > MAX_STAGES:
         raise ToolError(f"A profile can have a maximum of {MAX_STAGES} stages, not {len(order)}.")
     raw, folder = _flows_or_error()
+    word = flow_word(name)
+    if not word:
+        raise ToolError("The name must have letters or digits: it gives the word of /do-flow.")
+    clash = [p for p, pr in raw["profiles"].items() if p != pid and flow_word(pr["name"]) == word]
+    if clash:
+        raise ToolError(f"The profile {clash[0]!r} already starts with '/do-flow {word}'. Use another name.")
     missing = [x for x in order if x not in raw["stages"]]
     if missing:
         raise ToolError(f"There is no stage {', '.join(map(repr, missing))}. Make it with stage_save first. "
@@ -1109,7 +1135,26 @@ def tool_profile_save(args: dict) -> str:
     if not gates:
         text += (" Warning: no stage in this profile has a human gate. The agent does all stages "
                  "without a human approval.")
-    return text + f" Start a ticket with it: /do-ticket <TICKET> profile {pid}"
+    return text + f" Start a ticket with it: /do-flow {word} <TICKET>"
+
+
+def profile_delete(pid: str) -> str:
+    """Delete a flow profile (the apps call it; there is no MCP tool: agents do not delete).
+    The stages stay in the library. The last profile cannot be deleted. When the default
+    profile is deleted, the first other profile becomes the default."""
+    pid = _check_id(pid, "id")
+    raw, folder = _flows_or_error()
+    if pid not in raw["profiles"]:
+        raise ToolError(f"There is no profile {pid!r}.")
+    others = sorted(p for p in raw["profiles"] if p != pid)
+    if not others:
+        raise ToolError("This is the only profile. Make another profile first.")
+    (folder / "profiles" / f"{pid}.md").unlink()
+    text = f"Deleted the profile {pid!r}."
+    if raw.get("default_profile") in ("", pid):
+        write_text_atomic(folder / "settings.json", settings_text(others[0], raw.get("skill_dirs") or []))
+        text += f" The default profile is now {others[0]!r}."
+    return text
 
 
 def tool_flow_check(args: dict) -> str:
@@ -1127,7 +1172,7 @@ def tool_flow_check(args: dict) -> str:
         problems.append(f"No profile can be used: {e}")
     for pid, pr in raw["profiles"].items():
         if not pr["stages"]:
-            warnings.append(f"profiles/{pid}.md: no stages (do-ticket cannot use it)")
+            warnings.append(f"profiles/{pid}.md: no stages (do-flow cannot use it)")
     if flows:
         used = {s for pr in flows["profiles"].values() for s in pr["stages"]}
         for sid, st in flows["stages"].items():
@@ -1977,7 +2022,7 @@ TOOLS: list[dict] = [
         "name": "ticket_start",
         "description": (
             "Start to show a ticket in the GNOME panel, or change its title, branch or Jira link. "
-            "Call it at the start of do-ticket, before stage 1, with the flow profile. The steps of "
+            "Call it at the start of do-flow, before stage 1, with the flow profile. The steps of "
             "the ticket are the stages of that profile; the result lists them. Call it again when "
             "you know the branch. reset=true deletes the old progress of this ticket. When T3 Code "
             "runs this session, the ticket is linked to the T3 Code thread automatically."),
@@ -1990,8 +2035,9 @@ TOOLS: list[dict] = [
                 "branch": {"type": "string", "description": "Git branch name."},
                 "reset": {"type": "boolean", "description": "Delete old progress first."},
                 "profile": {"type": "string",
-                            "description": "The flow profile ID (see flow_get). Empty = the "
-                                           "default profile. A ticket keeps its profile."},
+                            "description": "The flow profile: its ID or its name (the word after "
+                                           "/do-flow). Empty = the default profile. A ticket keeps "
+                                           "its profile."},
                 "t3_thread_id": {"type": "string",
                                  "description": "Only if the automatic link fails: the T3 Code "
                                                 "thread ID that runs this session."},
@@ -2235,13 +2281,14 @@ TOOLS: list[dict] = [
     {
         "name": "flow_get",
         "description": (
-            "Read a flow profile: the stages of the do-ticket flow in order. Each stage has a "
+            "Read a flow profile: the stages of the do-flow flow in order. Each stage has a "
             "name, a description, a skill that tells you how to do it, instructions, and 'gate' "
             "(a human must approve). Give no profile to get the default profile. The human edits "
-            "the profiles in the Ticket Progress app; agents use stage_save and profile_save."),
+            "the profiles in the Flow app; agents use stage_save and profile_save."),
         "inputSchema": {
             "type": "object",
-            "properties": {"profile": {"type": "string", "description": "Profile ID."}},
+            "properties": {"profile": {"type": "string",
+                                       "description": "Profile ID or name (the word after /do-flow)."}},
         },
         "fn": tool_flow_get,
     },
@@ -2370,7 +2417,7 @@ def handle(msg: dict) -> dict | None:
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
-                "Shows the progress of a do-ticket run in the GNOME top panel and gives the flow "
+                "Shows the progress of a do-flow run in the GNOME top panel and gives the flow "
                 "profiles (the stages to do, in order). Call flow_get, then ticket_start with the "
                 "profile, then ticket_step at the start and end of each stage."),
         })
@@ -2480,7 +2527,7 @@ HOOK_SAFE_TOOLS = frozenset({
     "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "AskUserQuestion", "Skill", "ToolSearch",
     "EnterPlanMode", "ExitPlanMode", "ListMcpResourcesTool", "ReadMcpResourceTool",
 })
-TICKET_TOOL_RE = re.compile(r"^mcp__(?:plugin_[\w-]+_)?ticket[-_]progress__\w+$")
+TICKET_TOOL_RE = re.compile(r"^mcp__(?:plugin_[\w-]+_)?(?:flow|ticket[-_]progress)__\w+$")  # old name too
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 SESSION_DAYS = 30
 
@@ -2585,7 +2632,7 @@ def hook_decision(data: dict) -> str:
             return json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
         if inbox_files(tid):
-            reason = (f"The human answered in the Ticket Progress app or the chat. Before you use {tool}, call "
+            reason = (f"The human answered in the Flow app or the chat. Before you use {tool}, call "
                       f"ticket_wait_answer with ticket_id {tid!r} and question_id {q['id']!r} to read the answer.")
         else:
             reason = f"You cannot use {tool} now. " + gate_wait_text(t, q)
@@ -2602,7 +2649,7 @@ def hook_decision(data: dict) -> str:
             return ""
         send_chat_answer(tid, q["id"], prompt.strip())
         return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
-            f"Ticket Progress: this message of the human is saved as the answer to question {q['id']} of "
+            f"Flow: this message of the human is saved as the answer to question {q['id']} of "
             f"ticket {tid}. Call ticket_wait_answer with question_id {q['id']!r} to read it into the ticket.")}})
     return ""
 
@@ -2657,7 +2704,7 @@ def native_answer(session_id: str, tool_input: dict, tool_response: Any) -> str:
     write_inbox(tid, {"kind": "answer", "question": q["id"], "choices": chosen[: len(labels) if q.get("multi") else 1],
                       "text": text[:4000], "via": "ask"})
     return json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": (
-        f"Ticket Progress: the answer of the human is saved for question {q['id']} of ticket {tid}. "
+        f"Flow: the answer of the human is saved for question {q['id']} of ticket {tid}. "
         f"Call ticket_wait_answer with question_id {q['id']!r} and wait_seconds 0 to read it into the ticket.")}})
 HOOK_MARK = "ticket_progress_mcp.py hook"
 HOOK_MARK_RE = re.compile(r"ticket_progress_mcp\.py[\"']? hook\b")
@@ -2725,7 +2772,7 @@ def set_hooks(settings_path: Path, install: bool) -> str:
     tmp = settings_path.with_name(f".{settings_path.name}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     replace_file(tmp, settings_path)
-    return f"{'Added' if install else 'Removed'} the ticket-progress hook {'in' if install else 'from'} {settings_path}"
+    return f"{'Added' if install else 'Removed'} the flow hook {'in' if install else 'from'} {settings_path}"
 
 
 def hook_cli() -> int:
@@ -2733,7 +2780,7 @@ def hook_cli() -> int:
     try:
         out = hook_decision(json.load(sys.stdin))
     except Exception as e:  # noqa: BLE001
-        print(f"ticket-progress hook: {e}", file=sys.stderr)
+        print(f"flow hook: {e}", file=sys.stderr)
         return 0
     if out:
         print(out)
@@ -2773,12 +2820,12 @@ def add_defaults() -> str:
     if differ:
         lines.append("Not changed, because they are not the same as the new default (your version stays): "
                      + ", ".join(differ))
-        lines.append(f"To compare: {default_flows_path()}. Change them in the app (ticket-progress --flows).")
+        lines.append(f"To compare: {default_flows_path()}. Change them in the app (flow --flows).")
     return "\n".join(lines)
 
 
 # ----------------------------------------------------------------------------
-# API service: the ticket state for the Ticket Progress tray app (Windows and Linux)
+# API service: the ticket state for the Flow tray app (Windows and Linux)
 # ----------------------------------------------------------------------------
 # "ticket_progress_mcp.py api" listens on 127.0.0.1 only. It is a JSON API, not a web page. Each
 # request needs the token of "ticket_progress_mcp.py token". The tray app on another PC reaches it
@@ -2932,7 +2979,7 @@ def make_api_server(port: int | None = None):
                 return
             path = urlsplit(self.path).path
             if not path.startswith("/api/"):
-                self.json(404, {"error": "Not found. This is a JSON API for the Ticket Progress app."})
+                self.json(404, {"error": "Not found. This is a JSON API for the Flow app."})
                 return
             if path == "/api/info":
                 self.json(200, {"host": host_name, "version": SERVER_VERSION, "os": "windows" if IS_WINDOWS else sys.platform})
@@ -3004,7 +3051,7 @@ def cmd_api(argv: list[str]) -> int:
         print(f"Cannot listen on 127.0.0.1:{port}: {e}. Is the API service running already? "
               "Set another port with --port or TICKET_PROGRESS_PORT.", file=sys.stderr)
         return 1
-    print(f"Ticket Progress API on 127.0.0.1:{server.server_address[1]} (for the tray app)", flush=True)
+    print(f"Flow API on 127.0.0.1:{server.server_address[1]} (for the tray app)", flush=True)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

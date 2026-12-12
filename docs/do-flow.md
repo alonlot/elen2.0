@@ -1,7 +1,7 @@
-# The do-ticket skill and the flow profiles
+# The do-flow skill and the flow profiles
 
 The MCP server only shows what Claude tells it. The skill in
-[skills/do-ticket/SKILL.md](../skills/do-ticket/SKILL.md) tells Claude how to do a ticket
+[skills/do-flow/SKILL.md](../skills/do-flow/SKILL.md) tells Claude how to do a ticket
 with a flow profile and when to call the tools.
 
 ## Install the skill
@@ -9,17 +9,17 @@ with a flow profile and when to call the tools.
 Copy it into the repo where Claude does the tickets (the team gets it with the repo):
 
 ```bash
-cp -r skills/do-ticket <your repo>/.claude/skills/
+cp -r skills/do-flow <your repo>/.claude/skills/
 ```
 
-Or into `~/.claude/skills/` for all your repos. If you already have a do-ticket skill,
+Or into `~/.claude/skills/` for all your repos. If you already have a do-flow skill,
 compare the two first. The install script does not replace your skill.
 
 ## Use it
 
 ```
-/do-ticket PROJ-123                        the default profile
-/do-ticket PROJ-123 profile small-change   a named profile
+/do-flow PROJ-123                        the default profile
+/do-flow small-change PROJ-123   a named profile
 ```
 
 The skill does this:
@@ -33,7 +33,7 @@ The skill does this:
    from the SKILL.md file), the instructions, `waiting` at a human gate, then `done` or
    `failed` with a note.
 
-The stages, their order and the default profile come from the app (`ticket-progress --flows`).
+The stages, their order and the default profile come from the app (`flow --flows`).
 The skill does not have stage names in it. So you change the flow in the app, not in the skill.
 
 ## Skills that only the user can start
@@ -51,7 +51,7 @@ Each MCP tool call asks for permission, unless a rule allows it. Add this rule t
 ```json
 {
   "permissions": {
-    "allow": ["mcp__ticket-progress"]
+    "allow": ["mcp__flow"]
   }
 }
 ```
@@ -61,20 +61,20 @@ the flows folder (they give the SKILL.md path, Claude reads the file). `stage_sa
 `profile_save` write stage and profile files in the flows folder. The tools cannot change
 code, run commands or send data to the network.
 
-A flow file tells Claude what to do in later tickets. With the rule `mcp__ticket-progress`,
+A flow file tells Claude what to do in later tickets. With the rule `mcp__flow`,
 Claude can write flow files without a prompt. If you want a prompt for each flow change,
 allow the other tools by name and leave out `stage_save` and `profile_save`:
 
 ```json
-"allow": ["mcp__ticket-progress__flow_get", "mcp__ticket-progress__flow_list",
-          "mcp__ticket-progress__flow_check", "mcp__ticket-progress__ticket_start",
-          "mcp__ticket-progress__ticket_step", "mcp__ticket-progress__ticket_criteria",
-          "mcp__ticket-progress__ticket_review_round", "mcp__ticket-progress__ticket_ci",
-          "mcp__ticket-progress__ticket_needs_human", "mcp__ticket-progress__ticket_log",
-          "mcp__ticket-progress__ticket_ask", "mcp__ticket-progress__ticket_wait_answer",
-          "mcp__ticket-progress__ticket_messages", "mcp__ticket-progress__ticket_lock_tests",
-          "mcp__ticket-progress__ticket_run_tests",
-          "mcp__ticket-progress__ticket_finish", "mcp__ticket-progress__ticket_get"]
+"allow": ["mcp__flow__flow_get", "mcp__flow__flow_list",
+          "mcp__flow__flow_check", "mcp__flow__ticket_start",
+          "mcp__flow__ticket_step", "mcp__flow__ticket_criteria",
+          "mcp__flow__ticket_review_round", "mcp__flow__ticket_ci",
+          "mcp__flow__ticket_needs_human", "mcp__flow__ticket_log",
+          "mcp__flow__ticket_ask", "mcp__flow__ticket_wait_answer",
+          "mcp__flow__ticket_messages", "mcp__flow__ticket_lock_tests",
+          "mcp__flow__ticket_run_tests",
+          "mcp__flow__ticket_finish", "mcp__flow__ticket_get"]
 ```
 
 When Claude reads a SKILL.md file that is not in the project, the Read tool can ask for
