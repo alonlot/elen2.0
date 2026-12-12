@@ -416,14 +416,12 @@ class FlowsWindow extends Adw.Window {
             window: this,
             store: this._store,
             switcher,
-            projectDirs: () => this._projectDirs(),
             toast: (text, action) => this._toast(text, action),
             openProfile: id => {
                 this._stack.visible_child_name = 'flows';
                 this.showProfile(id);
             },
             showMarket: category => this.showMarket(category),
-            pickSkill: onPick => new SkillPicker(this._store, this._projectDirs, onPick).present(this),
         });
         this._stack.add_titled_with_icon(this._split, 'flows', 'Flows', 'view-list-bullet-symbolic');
         this._stack.add_titled_with_icon(this._market, 'market', 'Marketplace', 'system-software-install-symbolic');
@@ -847,7 +845,7 @@ class FlowsWindow extends Adw.Window {
         dialog.present(this);
     }
 
-    // The marketplace tab: flow, stage, skill, mine or account.
+    // The marketplace tab: flow, stage, skill, readme or settings.
     showMarket(category = null) {
         this._stack.visible_child_name = 'market';
         if (category)

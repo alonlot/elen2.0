@@ -136,6 +136,7 @@ No app decides anything. The human answers in the Claude Code session.
 
 ## 9. Open questions
 
-1. The flow editor and the marketplace are only in the GTK app. Move them to the Qt app?
+1. Done: the Qt app has a Flows tab (profiles) and a Marketplace tab (a GitLab repository).
+   The content of a stage is still edited only in the GTK app or in the files.
 2. Port per user on a shared Linux PC: each user sets `TICKET_PROGRESS_PORT` and the port of
    the host in the app.

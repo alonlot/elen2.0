@@ -55,5 +55,5 @@ decisions:  # native to T3 Code / Orca, none in the apps
 not_tested: [real Windows desktop tray and notifications, T3/Orca SSH remotes, Orca SSH worktrees,
              AskUserQuestion PostToolUse payload from a real Claude Code]
 open_questions:
-  - move the flow editor and the marketplace to the Qt app
+  - edit the content of a stage in the Qt app (the Flows tab edits only profiles)
   - port per user on a shared Linux PC

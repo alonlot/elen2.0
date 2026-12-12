@@ -146,45 +146,49 @@ See [docs/do-flow.md](docs/do-flow.md) for the skill.
 
 ![Marketplace](docs/screenshots/market.png)
 
-Share flows, stages and skills with your team, and install what other people share. The
-"Marketplace" tab is next to the "Flows" tab: `flow --market`, the store button
-in the app, or Ctrl+M. The server is a separate program in [marketplace/](marketplace/README.md).
+The marketplace is a GitLab repository. The app shows what is in it, installs from it, and
+publishes to it. There is no marketplace server. The "Marketplace" tab is in the Flow app
+(Windows and Linux) and in the GTK app (`flow --market` or Ctrl+M).
 
-- **Browse:** flows, stages and skills, with search and sort (popular, new, name).
-  INSTALLED and UPDATE show what you have.
-- **Read before you install:** a flow shows all its stages and their instructions. A skill
-  shows all its files and the full SKILL.md. The skills that an item needs are listed, with
-  the pinned version and its owner.
-- **Install:**
-  - a skill goes to `~/.claude/skills/<name>/` (or `$CLAUDE_CONFIG_DIR/skills`), with a
-    `.marketplace.json` file that says where it came from.
-  - a stage goes to your stage library, and a flow becomes a profile with its stages.
-    Their skills install with them, and `skill_path` points to the installed SKILL.md.
-  - The app asks first. It shows what it adds and what it replaces. If you already have a
-    skill with the same name that is not from the marketplace, "Install" keeps your skill
-    and "Replace" moves your folder to `~/.local/share/ticket-progress/skill-backups/`.
-  - An installed flow is a normal profile: `/do-flow embedded-tdd PROJ-123`.
-    Install it again to get a new version. Your changes to its stages are then replaced.
-- **Share:** "Share to marketplace…" in the profile menu and in the stage menu, or
-  "My uploads" in the Marketplace tab. A check (a dry run on the server) shows the name, the
-  version, and the skills that the item needs. A skill that is only on your computer has a
-  "Share it first" button. For a skill, the app shows each file that it sends. Hidden files
-  (for example `.env`) and links are not sent.
-- **Account:** set the server address and your name. There is no password and no token:
-  the name is the user. It is saved in `~/.config/ticket-progress/marketplace.json`.
+The repository has these folders. You can also edit them by hand, with merge requests:
 
-| A flow before the install | The install question | Share a flow |
-| --- | --- | --- |
-| ![Flow](docs/screenshots/market-flow.png) | ![Install](docs/screenshots/market-install.png) | ![Share](docs/screenshots/market-share.png) |
+```text
+README.md                  shown in the Marketplace tab
+profiles/<id>.md           flows: the same front matter as the files in your flows folder
+stages/<id>.md             stages
+skills/<name>/SKILL.md     skills, with all their files
+```
+
+- **Settings:** the GitLab address (`https://gitlab.com` or your own server), the project
+  (`group/name`), the branch (`master`) and an access token. Use a personal or project access
+  token with the `api` scope, from a user with Developer access or more. The token is only
+  for publish: to read a public project you do not need one. The settings are in
+  `~/.config/ticket-progress/marketplace.json` (`%APPDATA%\ticket-progress\marketplace.json`
+  on Windows), with file mode 0600. The app never shows the token again, and sends it only
+  to the GitLab address (HTTPS; HTTP only for localhost). `FLOW_GITLAB_TOKEN` overrides the
+  saved token.
+- **Browse:** the app reads the whole branch in one download (`archive.tar.gz`). Each item
+  shows NOT INSTALLED, INSTALLED or CHANGED HERE (your copy is not the same as the copy in
+  the repository).
+- **Install:** a flow becomes a profile, with its stages and their skills. A skill goes to
+  `~/.claude/skills/<name>/`. If your copy is different, the app asks before it overwrites
+  it. A skill that it overwrites is first copied to
+  `~/.config/ticket-progress/marketplace-backups/`. An installed flow starts with its
+  word: `/do-flow board-bring-up PROJ-123`.
+- **Publish:** "Publish" in the Flows tab or "Publish ..." in the Marketplace tab. The app
+  pushes one commit to a new branch `flow/publish-<type>-<id>-<time>`, opens a merge request
+  to the branch, and merges it at once (the branch is then deleted). A flow takes its stages
+  and their skills with it. A file that you removed from a local skill is removed in the
+  repository too. If GitLab does not let the merge happen (protected branch, approvals,
+  a pipeline that must pass), the merge request stays open and the app gives its link.
+- The work is done by `mcp/flow_market.py`. The Qt app imports it; the GTK app runs it
+  (`python3 flow_market.py list`, `install`, `publish`, `config`, `set-config`).
 
 **Safety.** A skill or the instructions of a stage tell Claude what to do, with your
-permissions. A bad upload can make Claude do bad things. Read it before you install it, and
-install from people that you trust. The app checks the SHA-256 of each version and the file
-paths of each skill again (no files outside the skill folder, no exec bit). This shows that
-the content did not change after the upload. It does not show that the content is safe.
-There are no passwords: all people who can reach the server can upload with any name, also
-yours, and can add a new version to your item. Run the server only on a network that you
-trust. See [marketplace/README.md](marketplace/README.md).
+permissions. Install only from a repository that your team controls, and read the item
+before you install it. Use GitLab branch protection and merge request approvals if you want
+a review before a change gets to the branch: then publish opens the merge request and does
+not merge it.
 
 ## Icons
 
@@ -492,8 +496,7 @@ CI (`.github/workflows/ci.yml`) runs the MCP and tray tests on Ubuntu and on Win
 `install.ps1` and the hook command on Windows, and builds `Flow.exe`.
 
 ```bash
-python3 -m unittest discover -s marketplace -v   # the marketplace server
-gjs -m app/tests/market-test.js                    # the app's marketplace code against a real server
+gjs -m app/tests/market-test.js                    # the GTK marketplace against a fake GitLab (the view too, with a display)
 gjs -m app/tests/flows-test.js                     # the flow files: app and server read and write the same files
 ```
 
@@ -519,8 +522,8 @@ and the T3 Code link (from the environment, from a parent process, dev builds, a
   checked by the server.
 - The flow editor was tested in a headless GNOME Shell 46 with a virtual pointer (click,
   drag and drop, dialogs). It was not tested on a real desktop with a real mouse.
-- The marketplace was tested with the server on the same computer, and in a headless GNOME
-  Shell 46. It was not tested with HTTPS from the app, or with many people.
+- The marketplace was tested against a fake GitLab API on the same computer
+  (`mcp/test_flow_market.py`), not against gitlab.com or a real GitLab server.
 - A flow from the marketplace adds copies of its stages to your library. Two flows with the
   same stage give two stages.
 - When the app and an agent change the **same** stage or profile at the same time, the last
@@ -531,8 +534,8 @@ and the T3 Code link (from the environment, from a parent process, dev builds, a
   Windows CI runner, and with a real SSH tunnel to a local SSH server (connect, a killed tunnel,
   reconnect, an answer that reaches the other host). It was not tested on a Windows desktop
   with a real tray and real notifications, or with T3 Code or Orca SSH remotes.
-- The Flow app shows the tickets and answers questions. The flow editor and the marketplace
-  are only in the Linux GTK app.
+- The Flows tab of the Flow app edits the profiles (name, stages, order, default) on the
+  computer where it runs. To edit the content of a stage, use the GTK app or the files.
 - The flows folder is for one user. Flows in a project folder (for example
   `<repo>/.claude/flows`, shared with git) are not supported yet.
 - Skill discovery reads only the folders in the list above. Skills that Claude Code finds

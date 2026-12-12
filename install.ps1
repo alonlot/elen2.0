@@ -50,6 +50,7 @@ Say "MCP server in $Mcp"
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Copy-Item -Force (Join-Path $Repo "mcp\ticket_progress_mcp.py") $Mcp
 Copy-Item -Force (Join-Path $Repo "mcp\default-flows.json") (Join-Path $Dest "default-flows.json")
+Copy-Item -Force (Join-Path $Repo "mcp\flow_market.py") (Join-Path $Dest "flow_market.py")
 
 if (Get-Command claude -ErrorAction SilentlyContinue) {
     Say "Registering the MCP server with Claude Code (user scope)"
@@ -74,7 +75,7 @@ if (-not $NoHook) {
 if (-not $NoApp) {
     Say "Tray app in $TrayDir (needs PySide6)"
     New-Item -ItemType Directory -Force -Path $TrayDir | Out-Null
-    foreach ($f in @("ticket_progress_tray.py", "tray_core.py", "tray_ui.py")) {
+    foreach ($f in @("ticket_progress_tray.py", "tray_core.py", "tray_ui.py", "flows_ui.py")) {
         Copy-Item -Force (Join-Path $Repo "tray\$f") (Join-Path $TrayDir $f)
     }
     & $Python -m pip install --user --upgrade --quiet "PySide6-Essentials>=6.6"

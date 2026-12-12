@@ -23,7 +23,7 @@ class TicketApp extends Adw.Application {
         this.add_main_option('flows', 'f'.charCodeAt(0), GLib.OptionFlags.OPTIONAL_ARG, GLib.OptionArg.STRING,
             'Open the flow editor (on this profile, or "stages" for the stage library)', 'PROFILE');
         this.add_main_option('market', 'm'.charCodeAt(0), GLib.OptionFlags.OPTIONAL_ARG, GLib.OptionArg.STRING,
-            'Open the marketplace (flow, stage, skill, mine or account)', 'PAGE');
+            'Open the marketplace (flow, stage, skill, readme or settings)', 'PAGE');
         GLib.set_application_name('Flow');
 
         const quit = new Gio.SimpleAction({name: 'quit'});

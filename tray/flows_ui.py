@@ -457,7 +457,8 @@ class ItemCard(QFrame):
         elif it["type"] == "stage":
             extra = (f"skill: {it['skill']}  ·  " if it.get("skill") else "") + ("human gate" if it.get("gate") else "")
         elif it["type"] == "skill":
-            extra = f"{len(it.get('files', []))} files: {', '.join(it.get('files', [])[:6])}"
+            files = it.get("files", [])
+            extra = f"{len(files)} file{'' if len(files) == 1 else 's'}: {', '.join(files[:6])}"
         if extra.strip(" ·"):
             lay.addWidget(label(extra.strip(" ·"), "small", wrap=True))
 

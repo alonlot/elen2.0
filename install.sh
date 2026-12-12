@@ -64,6 +64,7 @@ say "MCP server in $MCP"
 mkdir -p "$MCP_DIR"
 install -m 755 "$REPO/mcp/ticket_progress_mcp.py" "$MCP"
 install -m 644 "$REPO/mcp/default-flows.json" "$MCP_DIR/default-flows.json"
+install -m 644 "$REPO/mcp/flow_market.py" "$MCP_DIR/flow_market.py"
 
 if command -v claude >/dev/null 2>&1; then
   say "Registering the MCP server with Claude Code (user scope)"
@@ -133,7 +134,7 @@ Next steps:
  3. Make your flows: flow --flows   (or Ctrl+L in the app)
     Your flows are files in ${XDG_CONFIG_HOME:-$HOME/.config}/ticket-progress/flows/
     Share and install flows, stages and skills: flow --market   (or Ctrl+M)
-    A marketplace server for your team: see marketplace/README.md
+    The marketplace is a GitLab repository: set it in Marketplace > Settings
  4. Copy the do-flow skill to your repo (this does not replace your own skill):
     cp -r $REPO/skills/do-flow <your repo>/.claude/skills/
     Then in Claude Code: /do-flow PROJ-123   or   /do-flow small-change PROJ-123
