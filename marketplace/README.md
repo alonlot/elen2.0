@@ -84,8 +84,8 @@ text). Content:
 
 ```text
 skill   {"files": [{"path": "SKILL.md", "text": "..."}, {"path": "img/a.png", "base64": "..."}]}
-stage   {"stage": {"name", "icon", "description", "skill", "gate", "instructions"}}
-flow    {"profile": {"name", "description"}, "stages": [{"id", "name", "icon", "description", "skill", "gate", "instructions"}]}
+stage   {"stage": {"name", "icon", "description", "skill", "gate", "instructions", "outputs"?}}
+flow    {"profile": {"name", "description", "routes"?}, "stages": [{"id", "name", "icon", "description", "skill", "gate", "instructions", "outputs"?}]}
 ```
 
 ## What the server checks

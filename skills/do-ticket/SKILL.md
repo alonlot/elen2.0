@@ -39,6 +39,8 @@ and show your progress in the GNOME panel.
    saved as the answer: call `ticket_wait_answer` to read it into the ticket.
 5. When the stage ends: `ticket_step` with `done` or `failed` and a short note with the
    result (for example "build ok, 2 tests added").
+   If `flow_get` shows `outputs` for the stage, also give `output`: the ID of the output that
+   happened, or `next` if none did. See "Routing".
 
 Do the stages in the order of the profile, all of them. The human sets the order. If you
 think that a stage is wrong for this ticket, stop and ask.
@@ -62,7 +64,21 @@ requirements interview (grill-me):
   the new messages at the end of their result ("MESSAGES FROM THE HUMAN"). Read them and
   act on them before you continue. `ticket_messages` gives all of them.
 
+## Routing
+Some stages have `outputs`: cases that need another way than the next stage, for example
+`needs-development` in the review loop. The flow of the human says where each one goes.
+- Read `when` of each output and select the one that is true. Be honest: do not select `next`
+  to avoid work. Put the reason in the note, with the facts that the next stage needs.
+- The server does the route and the result says what is next:
+  - back: the earlier stage is already active. Do it again for that reason, then all the
+    stages after it.
+  - skip: set the stage that the result names to active.
+  - stop: tell the human in the chat and wait.
+- A route has a maximum number of times. When the result says STOP, tell the human.
+- If the output goes to another stage than the instructions say, the flow wins.
+
 ## Go back to an earlier stage
+For a case with no output, you can go back by hand.
 When instructions say "go back to the <name> stage" (for example a CI fix goes back to
 the cheap checks), call `ticket_step` on that stage with `active`. The later stages become
 pending. Do them again, so the commit that merges is the commit that passed all stages.
@@ -73,8 +89,9 @@ not change them: the server refuses to pass a stage if one changed, and the hook
 edits. If a locked test is wrong, call `ticket_needs_human` with the evidence.
 
 The server runs the tests, not you: `ticket_run_tests`. The lock needs a failing server run,
-and the "Tests pass" stage needs a passing server run on the current code. If it fails, go
-back to Implement, fix the product code, and run again.
+and the "Tests pass" stage needs a passing server run on the current code. If it fails, end
+the stage with its output (`tests-fail`), or go back to Implement. Fix the product code, and
+run again.
 
 ## Loops
 - Review loop: after each round, `ticket_review_round` with the verifier counts. The

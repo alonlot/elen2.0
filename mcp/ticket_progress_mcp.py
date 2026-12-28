@@ -18,9 +18,10 @@ stage and each profile, so that a human, the app and an agent can make them:
 
     $XDG_CONFIG_HOME/ticket-progress/flows/            (default ~/.config/...)
         settings.json             {"default_profile": "...", "skill_dirs": [...]}
-        stages/<stage-id>.md      front matter (name, icon, description, skill, gate)
+        stages/<stage-id>.md      front matter (name, icon, description, skill, gate, outputs)
                                   + the instructions as Markdown
-        profiles/<profile-id>.md  front matter (name, description, stages: list of IDs)
+        profiles/<profile-id>.md  front matter (name, description, stages: list of IDs,
+                                  routes: where each stage output goes in this flow)
 
 When the folder does not exist, the server reads the old flows.json, else
 default-flows.json next to this script. The first change makes the folder.
@@ -73,6 +74,7 @@ MAX_CI_FIX_PUSHES = 3
 MAX_LOG = 60
 
 STEP_STATUSES = ("pending", "active", "done", "failed", "waiting")
+SETTLED = ("done", "skipped")  # "skipped": only the server sets it, when a stage output skips stages
 CI_STATUSES = ("running", "passed", "failed")
 CRITERION_STATUSES = ("open", "done", "partial", "missing")
 LOG_LEVELS = ("info", "warn", "error")
@@ -207,6 +209,12 @@ def save(path: Path, ticket: dict) -> None:
 # A flow profile is an ordered list of stages. A stage has a name, an icon, a
 # description, an optional skill that tells Claude how to do the stage, optional
 # instructions, and "gate" (a human must approve). The app edits the profiles.
+#
+# A stage can have outputs: the results that need another way than "go on", for example
+# {"id": "needs-development", "name": "Needs development", "description": "when ..."}.
+# The profile has a route for each output: {"from": <stage>, "output": <output ID>,
+# "to": <stage ID> | "next" | "human", "max": 3}. Thus the same stage can go to
+# different places in different flows. An output with no route goes to the next stage.
 
 def config_dir() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
@@ -262,6 +270,90 @@ def clean_source(src: Any) -> dict | None:
     return out
 
 
+MAX_OUTPUTS = 8
+DEFAULT_ROUTE_MAX = 3    # how many times one route can go back, for each ticket
+MAX_ROUTE_MAX = 20
+VERIFY_STAGE = "verify-tests"  # a stage with this ID is done only after a passing run
+GO_NEXT, GO_HUMAN = "next", "human"
+
+
+def clean_outputs(value: Any) -> list[dict]:
+    """The valid outputs of a stage: [{id, name, description}]. The same rules as flowfiles.js."""
+    out: list[dict] = []
+    for o in value if isinstance(value, list) else []:
+        if not isinstance(o, dict) or not isinstance(o.get("id"), str) or not FLOW_ID_RE.match(o["id"]):
+            continue
+        name = _text(o.get("name"), 60)
+        if name and o["id"] != GO_NEXT and all(x["id"] != o["id"] for x in out):
+            out.append({"id": o["id"], "name": name, "description": _text(o.get("description"), 300)})
+    return out[:MAX_OUTPUTS]
+
+
+def clean_routes(value: Any, order: list[str], stages: dict) -> list[dict]:
+    """The valid routes of a profile: [{from, output, to, max}]."""
+    out: list[dict] = []
+    for x in value if isinstance(value, list) else []:
+        if not isinstance(x, dict) or x.get("from") not in order:
+            continue
+        if x.get("output") not in [o["id"] for o in clean_outputs(stages[x["from"]].get("outputs"))]:
+            continue
+        if x.get("to") not in (GO_NEXT, GO_HUMAN) and x.get("to") not in order:
+            continue
+        if any(y["from"] == x["from"] and y["output"] == x["output"] for y in out):
+            continue
+        top = x.get("max")
+        good = isinstance(top, int) and not isinstance(top, bool) and 1 <= top <= MAX_ROUTE_MAX
+        out.append({"from": x["from"], "output": x["output"], "to": x["to"],
+                    "max": top if good else DEFAULT_ROUTE_MAX})
+    return out
+
+
+def route_target(order: list[str], stages: dict, index: int, to: str) -> dict:
+    """What a route does for the stage at `index` (from 0): {kind, n, over}.
+    kind: next | human | back (also the same stage again) | skip (n = the step number, from 1).
+    A route cannot skip a human gate or the server test run: it stops for the human, and
+    `over` is the ID of that stage. When the target is in the flow two times, the nearest
+    one before the stage is used."""
+    if to not in order or to in (GO_NEXT, GO_HUMAN):
+        return {"kind": GO_HUMAN if to == GO_HUMAN else GO_NEXT, "n": None, "over": ""}
+    before = [i for i, s in enumerate(order) if s == to and i <= index]
+    if before:
+        return {"kind": "back", "n": before[-1] + 1, "over": ""}
+    target = order.index(to)
+    if target == index + 1:
+        return {"kind": GO_NEXT, "n": None, "over": ""}
+    for sid in order[index + 1:target]:
+        if stages[sid].get("gate") is True or sid == VERIFY_STAGE:
+            return {"kind": GO_HUMAN, "n": None, "over": sid}
+    return {"kind": "skip", "n": target + 1, "over": ""}
+
+
+def route_problems(value: Any, order: list[str], stages: dict) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return ["'routes' must be a list"]
+    out = []
+    good = clean_routes(value, order, stages)
+    for x in value:
+        if not isinstance(x, dict) or not all(isinstance(x.get(k), str) for k in ("from", "output", "to")):
+            out.append('each route must be {"from": stage ID, "output": output ID, "to": stage ID, "next" or "human"}')
+            continue
+        name = f"route {x['from']} / {x['output']} -> {x['to']}"
+        kept = next((y for y in good if y["from"] == x["from"] and y["output"] == x["output"]), None)
+        if not kept or kept["to"] != x["to"]:
+            out.append(f"{name}: the stage or the output is not in this flow, or the route is there two times (it is ignored)")
+            continue
+        if "max" in x and x["max"] != kept["max"]:
+            out.append(f"{name}: 'max' must be from 1 to {MAX_ROUTE_MAX} (it is {DEFAULT_ROUTE_MAX} now)")
+        for index in [i for i, s in enumerate(order) if s == x["from"]]:
+            over = route_target(order, stages, index, x["to"])["over"]
+            if over:
+                out.append(f"{name}: it skips the stage {over}, which must not be skipped (it stops for the human)")
+                break
+    return out
+
+
 def clean_stage(st: dict) -> dict:
     out = {
         "name": _text(st.get("name"), 80),
@@ -271,6 +363,7 @@ def clean_stage(st: dict) -> dict:
         "skill_path": _text(st.get("skill_path"), 1000),
         "gate": st.get("gate") is True,
         "instructions": _text(st.get("instructions"), 8000),
+        "outputs": clean_outputs(st.get("outputs")),
     }
     src = clean_source(st.get("source"))
     if src:
@@ -301,6 +394,7 @@ def normalize_flows(raw: Any) -> dict:
             "name": _text(pr.get("name"), 80) or pid,
             "description": _text(pr.get("description"), 300),
             "stages": order[:MAX_STAGES],
+            "routes": clean_routes(pr.get("routes"), order[:MAX_STAGES], stages),
         }
         src = clean_source(pr.get("source"))
         if src:
@@ -422,8 +516,8 @@ def fm_read(text: str) -> tuple[dict, str]:
     return front, body
 
 
-STAGE_KEYS = ("name", "icon", "description", "skill", "skill_path", "gate", "source")
-PROFILE_KEYS = ("name", "description", "stages", "source")
+STAGE_KEYS = ("name", "icon", "description", "skill", "skill_path", "gate", "outputs", "source")
+PROFILE_KEYS = ("name", "description", "stages", "routes", "source")
 
 
 def stage_file_text(st: dict) -> str:
@@ -434,6 +528,8 @@ def stage_file_text(st: dict) -> str:
     if st.get("skill_path"):
         front.append(("skill_path", st["skill_path"]))
     front.append(("gate", st.get("gate") is True))
+    if st.get("outputs"):
+        front.append(("outputs", list(st["outputs"])))
     if st.get("source"):
         front.append(("source", st["source"]))
     return fm_write(front, st.get("instructions", ""))
@@ -441,6 +537,8 @@ def stage_file_text(st: dict) -> str:
 
 def profile_file_text(pr: dict) -> str:
     front = [("name", pr["name"]), ("description", pr.get("description", "")), ("stages", list(pr["stages"]))]
+    if pr.get("routes"):
+        front.append(("routes", list(pr["routes"])))
     if pr.get("source"):
         front.append(("source", pr["source"]))
     return fm_write(front, pr.get("notes", ""))
@@ -484,6 +582,11 @@ def read_flows_folder(folder: Path) -> tuple[dict, list[str]]:
                     problems.append(f"{rel}: 'gate' must be true or false")
                 if front.get("icon") and front["icon"] not in STAGE_ICONS:
                     problems.append(f"{rel}: unknown icon {front['icon']!r} (the app shows 'sparkle')")
+                if front.get("outputs") is not None and (
+                        not isinstance(front["outputs"], list)
+                        or len(clean_outputs(front["outputs"])) != len(front["outputs"])):
+                    problems.append(f'{rel}: each of the \'outputs\' (max {MAX_OUTPUTS}) must be '
+                                    '{"id": an ID, "name": text}, with different IDs (a bad one is ignored)')
                 raw["stages"][path.stem] = {**front, "instructions": body}
             else:
                 order = front.get("stages")
@@ -495,6 +598,8 @@ def read_flows_folder(folder: Path) -> tuple[dict, list[str]]:
         missing = [s for s in pr["stages"] if s not in raw["stages"]]
         if missing:
             problems.append(f"profiles/{pid}.md: no stage file for {', '.join(missing)}")
+        order = [s for s in pr["stages"] if s in raw["stages"]]
+        problems += [f"profiles/{pid}.md: {p}" for p in route_problems(pr.get("routes"), order, raw["stages"])]
     if raw["default_profile"] and raw["default_profile"] not in raw["profiles"]:
         problems.append(f"settings.json: there is no profile {raw['default_profile']!r}")
     return raw, problems
@@ -571,7 +676,8 @@ def ensure_flows_folder() -> Path:
         if isinstance(pid, str) and FLOW_ID_RE.match(pid) and isinstance(pr, dict):
             order = [x for x in pr.get("stages") or [] if x in stages and stages[x]["name"]]
             data = {"name": _text(pr.get("name"), 80) or pid, "description": _text(pr.get("description"), 300),
-                    "stages": order[:MAX_STAGES], "source": clean_source(pr.get("source"))}
+                    "stages": order[:MAX_STAGES], "routes": clean_routes(pr.get("routes"), order[:MAX_STAGES], stages),
+                    "source": clean_source(pr.get("source"))}
             write_text_atomic(tmp / "profiles" / f"{pid}.md", profile_file_text(data))
     write_text_atomic(tmp / "settings.json",
                       settings_text(raw.get("default_profile") or "", raw.get("skill_dirs") or []))
@@ -605,13 +711,36 @@ def get_profile(profile_id: Any = None) -> tuple[str, dict, dict]:
     return profile_id, flows["profiles"][profile_id], flows
 
 
+def step_outputs(profile: dict, stages: dict, index: int) -> list[dict]:
+    """The outputs of the stage at `index`, with the route of this profile (kind and n)."""
+    order = profile["stages"]
+    out = []
+    for o in stages[order[index]].get("outputs") or []:
+        route = next((x for x in profile.get("routes") or []
+                      if x["from"] == order[index] and x["output"] == o["id"]), {})
+        out.append({**o, "to": route.get("to", GO_NEXT), "max": route.get("max", DEFAULT_ROUTE_MAX),
+                    **route_target(order, stages, index, route.get("to", GO_NEXT))})
+    return out
+
+
+def output_goes(o: dict, names: list[str]) -> str:
+    """Where an output goes, as text for the agent. names: the stage names in order."""
+    if o["kind"] == "back":
+        return f"go back to stage {o['n']} ({names[o['n'] - 1]}), max {o['max']} times"
+    if o["kind"] == "skip":
+        return f"skip to stage {o['n']} ({names[o['n'] - 1]})"
+    return "stop and ask the human" if o["kind"] == GO_HUMAN else "go on to the next stage"
+
+
 def profile_steps(profile: dict, stages: dict) -> list[dict]:
     steps = []
     for i, sid in enumerate(profile["stages"], 1):
         st = stages[sid]
         steps.append({"n": i, "stage": sid, "name": st["name"], "icon": st["icon"],
                       "gate": st["gate"], "skill": st["skill"], "status": "pending",
-                      "runs": 0, "note": "", "started": None, "finished": None})
+                      "runs": 0, "note": "", "started": None, "finished": None,
+                      "outputs": [{**o, "count": 0} for o in step_outputs(profile, stages, i - 1)],
+                      "output": ""})
     return steps
 
 
@@ -779,7 +908,7 @@ def clean_choice(value: Any, name: str, choices: tuple) -> str:
 
 
 def step_line(ticket: dict) -> str:
-    done = sum(1 for s in ticket["steps"] if s["status"] == "done")
+    done = sum(1 for s in ticket["steps"] if s["status"] in SETTLED)
     return f"{ticket['id']}: {done}/{len(ticket['steps'])} steps done, status {derive_status(ticket)}."
 
 
@@ -796,6 +925,8 @@ def flow_text(profile_id: str, profile: dict, steps: list[dict]) -> str:
         if s.get("gate"):
             extra.append("human gate")
         lines.append(f"  {s['n']}. {s['name']}" + (f" ({', '.join(extra)})" if extra else ""))
+        for o in s.get("outputs") or []:
+            lines.append(f"       output {o['id']!r} ({o['name']}): {output_goes(o, [x['name'] for x in steps])}")
     return "\n".join(lines)
 
 
@@ -862,10 +993,16 @@ def tool_flow_get(args: dict) -> str:
         "other_profiles": {p: v["name"] for p, v in flows["profiles"].items() if p != profile_id},
         "source": where,
     }
+    names = [flows["stages"][x]["name"] for x in profile["stages"]]
     for i, sid in enumerate(profile["stages"], 1):
         st = flows["stages"][sid]
         out["stages"].append({"n": i, "id": sid, **{k: st[k] for k in (
             "name", "description", "gate", "skill", "skill_path", "instructions")}})
+        outputs = step_outputs(profile, flows["stages"], i - 1)
+        if outputs:
+            out["stages"][-1]["outputs"] = [
+                {"id": o["id"], "name": o["name"], "when": o["description"], "goes": output_goes(o, names)}
+                for o in outputs] + [{"id": GO_NEXT, "name": "None of these", "goes": "go on to the next stage"}]
     return json.dumps(out, ensure_ascii=False, indent=1)
 
 
@@ -962,10 +1099,12 @@ def tool_flow_list(args: dict) -> str:
         "read_from": where,
         "default_profile": flows["default_profile"],
         "profiles": {pid: {"name": pr["name"], "description": pr["description"], "stages": pr["stages"],
+                           "routes": pr["routes"],
                            **({"from_marketplace": True} if pr.get("source") else {})}
                      for pid, pr in flows["profiles"].items()},
         "stages": {sid: {"name": st["name"], "icon": st["icon"], "description": st["description"],
                          "skill": st["skill"], "gate": st["gate"], "used_by": used.get(sid, []),
+                         "outputs": st["outputs"],
                          **({"from_marketplace": True} if st.get("source") else {})}
                    for sid, st in flows["stages"].items()},
         "problems": problems,
@@ -995,6 +1134,15 @@ def tool_stage_save(args: dict) -> str:
     if not skill and not instructions:
         raise ToolError("Give a skill or instructions (or both). Without them, Claude does not "
                         "know how to do the stage.")
+    outputs = args.get("outputs")
+    if outputs is not None:
+        if not isinstance(outputs, list) or len(outputs) > MAX_OUTPUTS or len(clean_outputs(outputs)) != len(outputs):
+            raise ToolError(f"outputs must be a list of max {MAX_OUTPUTS} outputs, each {{id, name, description}} with "
+                            "its own ID (a-z, 0-9, '_', '-'; not 'next'). Example: "
+                            '[{"id": "needs-development", "name": "Needs development", "description": "..."}].')
+        for o in outputs:
+            _check_long(o.get("name"), "output name", 60)
+            _check_long(o.get("description"), "output description", 300)
     notes = []
     if skill_path:
         if not os.path.isabs(skill_path) or not Path(skill_path).is_file():
@@ -1015,7 +1163,8 @@ def tool_stage_save(args: dict) -> str:
             + (f", used by {', '.join(users)}" if users else "") + "). Ask the human, then call "
             "stage_save again with replace=true to change it, or use a new id.")
     stage = {"name": name, "icon": icon, "description": description, "skill": skill,
-             "skill_path": skill_path, "gate": gate, "instructions": instructions}
+             "skill_path": skill_path, "gate": gate, "instructions": instructions,
+             "outputs": clean_outputs(outputs if outputs is not None else (old or {}).get("outputs"))}
     if old and clean_source(old.get("source")):
         stage["source"] = clean_source(old["source"])
     write_text_atomic(path, stage_file_text(stage))
@@ -1024,6 +1173,13 @@ def tool_stage_save(args: dict) -> str:
     if users:
         text += f" The profiles {', '.join(users)} use it: they change too."
     return " ".join([text, *notes])
+
+
+def no_route(profile: dict, stages: dict) -> list[str]:
+    """The outputs ("stage/output") that have no route in the profile."""
+    have = {(x["from"], x["output"]) for x in profile["routes"]}
+    return [f"{sid}/{o['id']}" for sid in dict.fromkeys(profile["stages"])
+            for o in clean_outputs(stages[sid].get("outputs")) if (sid, o["id"]) not in have]
 
 
 def tool_profile_save(args: dict) -> str:
@@ -1046,7 +1202,15 @@ def tool_profile_save(args: dict) -> str:
     if path.exists() and not args.get("replace"):
         raise ToolError(f"The profile {pid!r} exists ({(old or {}).get('name', 'a file that cannot be read')}). "
                         "Ask the human, then call profile_save again with replace=true, or use a new id.")
-    profile = {"name": name, "description": description, "stages": order, "notes": notes}
+    routes = args.get("routes")
+    if routes is not None:
+        bad = route_problems(routes, order, raw["stages"])
+        if bad:
+            raise ToolError("The routes are not correct: " + "; ".join(bad) + ".")
+    else:
+        routes = (old or {}).get("routes")
+    profile = {"name": name, "description": description, "stages": order, "notes": notes,
+               "routes": clean_routes(routes, order, raw["stages"])}
     if old and clean_source(old.get("source")) and old.get("stages") == order:
         profile["source"] = clean_source(old["source"])
     write_text_atomic(path, profile_file_text(profile))
@@ -1054,6 +1218,10 @@ def tool_profile_save(args: dict) -> str:
     if args.get("make_default"):
         write_text_atomic(folder / "settings.json", settings_text(pid, raw.get("skill_dirs") or []))
         text += " It is now the default profile."
+    open_outputs = no_route(profile, raw["stages"])
+    if open_outputs:
+        text += (f" These stage outputs have no route and go to the next stage: {', '.join(open_outputs)}. "
+                 "Give 'routes' to send them to another stage.")
     gates = [x for x in order if raw["stages"][x].get("gate") is True]
     if not gates:
         text += (" Warning: no stage in this profile has a human gate. The agent does all stages "
@@ -1091,6 +1259,8 @@ def tool_flow_check(args: dict) -> str:
         for pid, pr in flows["profiles"].items():
             if not any(flows["stages"][x]["gate"] for x in pr["stages"]):
                 warnings.append(f"profiles/{pid}.md: no human gate")
+            for x in no_route(pr, flows["stages"]):
+                warnings.append(f"profiles/{pid}.md: the output {x} has no route (it goes to the next stage)")
             if len(set(pr["stages"])) != len(pr["stages"]):
                 warnings.append(f"profiles/{pid}.md: a stage is in the list two times (allowed, but the "
                                 "marketplace refuses such a flow)")
@@ -1099,6 +1269,91 @@ def tool_flow_check(args: dict) -> str:
             warnings.append(f"{path.relative_to(folder)}: not a stage, profile or settings file (ignored)")
     return json.dumps({"folder": str(folder), "exists": True, "problems": problems, "warnings": warnings,
                        "ok": not problems}, ensure_ascii=False, indent=1)
+
+
+def pick_output(t: dict, step: dict, status: str, output: Any) -> dict | None:
+    """The output of the stage that Claude selected, or None ("next": go on in the order)."""
+    outputs = step.get("outputs") or []
+    if output in (None, ""):
+        if status == "failed" or not outputs:
+            return None
+    elif output == GO_NEXT:
+        if status == "failed":
+            raise ToolError("A failed stage cannot go on to the next stage.")
+        return None
+    else:
+        found = next((o for o in outputs if o["id"] == output), None)
+        if found and status == "failed" and found["kind"] in (GO_NEXT, "skip"):
+            raise ToolError(f"A failed stage cannot go forward, and the output {output!r} goes forward.")
+        if found:
+            return found
+    names = [s["name"] for s in t["steps"]]
+    lines = [f"- {o['id']}: {o['name']}" + (f" ({o['description']})" if o["description"] else "")
+             + f": {output_goes(o, names)}" for o in outputs]
+    lines.append("- next: none of these, the stage is complete: go on to the next stage")
+    raise ToolError((f"There is no output {output!r}. " if output else "")
+                    + f"Step {step['n']} ({step['name']}) has outputs. Call ticket_step again with 'output', "
+                    "one of:\n" + "\n".join(lines))
+
+
+def activate_step(t: dict, n: int) -> str:
+    """Make step n the active step. The later steps must run again. Returns text about them."""
+    step = t["steps"][n - 1]
+    step["status"] = "active"
+    step["runs"] += 1
+    step["started"] = now()
+    step["finished"] = None
+    t["current_step"] = n
+    t["attention"] = None
+    # Going back (for example a CI fix goes back to step 5): the later steps must run
+    # again on the new commit.
+    reopened = []
+    for later in t["steps"][n:]:
+        if later["status"] != "pending":
+            if later["status"] == "skipped":
+                later["note"] = ""
+            later["status"] = "pending"
+            reopened.append(str(later["n"]))
+    return f" Steps {', '.join(reopened)} are pending again and must run again." if reopened else ""
+
+
+def take_route(t: dict, step: dict, o: dict, note: str) -> str:
+    """Do the route of a stage output (back, skip or human). Returns the text for Claude."""
+    label = f"{step['name']}: {o['name']}"
+    why = f" ({note})" if note else ""
+    if o["kind"] == "back" and o["count"] >= o["max"]:
+        set_attention(t, "blocked", f"{label}. The limit of {o['max']} times for this route is reached.{why}")
+        add_log(t, f"Route refused, limit {o['max']} reached: {label}{why}", "error")
+        raise LimitError(
+            f"The output {o['id']!r} went back {o['max']} times already: the limit is reached. STOP. "
+            "Report to the human what you tried and what is still open. Do not continue alone.")
+    o["count"] += 1
+    step["output"] = o["id"]
+    if note:
+        step["note"] = note
+    if o["kind"] == GO_HUMAN:
+        over = next((s["name"] for s in t["steps"] if s.get("stage") == o["over"]), "") if o["over"] else ""
+        extra = f" The flow wants to skip the stage {over}, and only you can decide that." if over else ""
+        set_attention(t, "blocked", f"{label}.{extra}{why}")
+        add_log(t, f"Output {label}: stopped for the human{why}", "warn")
+        return (f"Output {o['name']!r}: this flow stops here for the human. Tell the human the same in the chat "
+                f"and wait. Step {step['n']} stays open.")
+    target = t["steps"][o["n"] - 1]
+    step["finished"] = now()
+    add_log(t, f"Output {label}: {'back' if o['kind'] == 'back' else 'skip'} to step {target['n']} "
+               f"{target['name']}{why}", "warn" if o["kind"] == "back" else "info")
+    if o["kind"] == "back":
+        step["status"] = "done"  # activate_step() opens it again
+        reopened = activate_step(t, target["n"])
+        target["note"] = f"From {label}{why}"[:500]
+        return (f"Output {o['name']!r}: back to step {target['n']} ({target['name']}). It is active now. This route "
+                f"was used {o['count']} of max {o['max']} times.{reopened} Do the instructions of step "
+                f"{target['n']} again for this reason, then all the later stages.")
+    step["status"] = "done"
+    t["attention"] = None
+    for s in t["steps"][step["n"]:target["n"] - 1]:
+        s.update(status="skipped", note=f"Skipped by {label}")
+    return f"Output {o['name']!r}: the next stage is step {target['n']} ({target['name']}). Set it to active."
 
 
 def tool_ticket_step(args: dict) -> str:
@@ -1125,18 +1380,30 @@ def tool_ticket_step(args: dict) -> str:
         if gate_q and not (status == "waiting" and gate_q.get("stage") == n):
             raise ToolError(gate_wait_text(t, gate_q) + messages_text(new_msgs))
         check_order(t, n, status)
-        if status == "done" and step["gate"]:
-            check_gate_approved(t, n)
-        if status == "done" and step.get("stage") == VERIFY_STAGE:
-            check_tests_passed(t, n)
+        chosen = None
+        if status in ("done", "failed"):
+            chosen = pick_output(t, step, status, args.get("output"))
+        elif args.get("output"):
+            raise ToolError("Give 'output' only when the stage ends (status 'done' or 'failed').")
+        kind = chosen["kind"] if chosen else GO_NEXT
+        # A stage that goes back or stops for the human is not passed: only a stage that goes
+        # forward needs the approval of its gate and the passing test run.
+        if status == "done" and kind in (GO_NEXT, "skip"):
+            if step["gate"]:
+                check_gate_approved(t, n)
+            if step.get("stage") == VERIFY_STAGE:
+                check_tests_passed(t, n)
         lock = t.get("locked_tests")
-        if lock and n > lock["step"]:
+        dest = chosen["n"] if kind == "back" else n
+        if kind == GO_HUMAN:
+            pass
+        elif lock and dest > lock["step"]:
             changed = locked_changes(t)
             if changed:
                 raise ToolError(lock_changed_text(t, changed))
-        elif lock and status == "active":
+        elif lock and (status == "active" or (kind == "back" and chosen["count"] < chosen["max"])):
             t["locked_tests"] = None
-            add_log(t, f"Test lock removed: went back to step {n}.", "warn")
+            add_log(t, f"Test lock removed: went back to step {dest}.", "warn")
         if status == "waiting" and not step["gate"]:
             raise ToolError(
                 f"Step {n} ({step['name']}) is not a human gate in this flow profile. "
@@ -1144,25 +1411,14 @@ def tool_ticket_step(args: dict) -> str:
         if t.get("finished") and status in ("active", "waiting"):
             t["finished"] = None
             t["summary"] = ""
+        if kind != GO_NEXT:
+            text = take_route(t, step, chosen, note)
+            return f"{text} {step_line(t)}" + messages_text(new_msgs)
         step["status"] = status
         if note:
             step["note"] = note
         if status == "active":
-            step["runs"] += 1
-            step["started"] = now()
-            step["finished"] = None
-            t["current_step"] = n
-            # Going back (for example a CI fix goes back to step 5): the later
-            # steps must run again on the new commit.
-            reopened = []
-            for later in t["steps"][n:]:
-                if later["status"] in ("done", "failed", "active", "waiting"):
-                    later["status"] = "pending"
-                    reopened.append(str(later["n"]))
-            if reopened:
-                extra = f" Steps {', '.join(reopened)} are pending again and must run again."
-            if t["attention"]:
-                t["attention"] = None
+            extra = activate_step(t, n)
         elif status == "waiting":
             t["current_step"] = n
             qid = add_question(t, note or f"Step {n} ({step['name']}) needs human approval.",
@@ -1172,6 +1428,9 @@ def tool_ticket_step(args: dict) -> str:
                      "or wait for the human in the chat.")
         elif status in ("done", "failed"):
             step["finished"] = now()
+            step["output"] = chosen["id"] if chosen else ""
+            if chosen:
+                chosen["count"] += 1
             if step["started"] is None:
                 step["started"] = step["finished"]
             if t["attention"] and t["attention"]["kind"] == "gate" and t["current_step"] == n:
@@ -1515,7 +1774,6 @@ def locked_changes(t: dict) -> list[str]:
 MAX_TEST_RUNS = 20
 TEST_TIMEOUT_DEFAULT = 900
 TEST_TIMEOUT_MAX = 3600
-VERIFY_STAGE = "verify-tests"  # a stage with this ID is done only after a passing run
 
 
 def code_fingerprint(root: Path) -> str:
@@ -1626,7 +1884,7 @@ def check_order(t: dict, n: int, status: str) -> None:
     """The stages go in order: a stage starts only when all stages before it are done, and only the
     started stage can become done or failed."""
     for s in t["steps"][: n - 1]:
-        if s["status"] == "done":
+        if s["status"] in SETTLED:
             continue
         if s["gate"]:
             raise ToolError(
@@ -1640,14 +1898,16 @@ def check_order(t: dict, n: int, status: str) -> None:
 
 
 def next_step(t: dict) -> dict | None:
-    return next((s for s in t["steps"] if s["status"] != "done"), None)
+    return next((s for s in t["steps"] if s["status"] not in SETTLED), None)
 
 
 def check_gate_approved(t: dict, n: int) -> None:
     """A gate step is done only after a human answer to its gate question."""
     q = next((x for x in reversed(t.get("questions", [])) if x.get("gate") and x.get("stage") == n), None)
     a = (q or {}).get("answer")
-    if not q or not a or a.get("skipped"):
+    # An approval from before the last start of the stage does not count: the work changed.
+    old = q and q["asked"] < (t["steps"][n - 1]["started"] or 0)
+    if not q or not a or a.get("skipped") or old:
         raise ToolError(
             f"Step {n} is a human gate. Ask for the approval first: ticket_step with status 'waiting', "
             "then wait for the answer.")
@@ -1783,7 +2043,7 @@ def tool_ticket_finish(args: dict) -> str:
     ticket_id = args.get("ticket_id")
     summary = clean_text(args.get("summary"), "summary", limit=1500, required=True)
     with locked_ticket(ticket_id) as t:
-        open_steps = [s["n"] for s in t["steps"] if s["status"] != "done"]
+        open_steps = [s["n"] for s in t["steps"] if s["status"] not in SETTLED]
         if open_steps:
             raise ToolError(
                 f"Steps {', '.join(map(str, open_steps))} are not done. Do all stages in order before you hand "
@@ -1857,7 +2117,11 @@ TOOLS: list[dict] = [
             "the current stage to 'done' before you start the next one. "
             "Use 'waiting' only on a human-gate stage when you wait for the human. "
             "When you go back to an earlier stage (for example a CI fix goes back to the cheap "
-            "checks), set that stage to 'active': the later stages become pending again."),
+            "checks), set that stage to 'active': the later stages become pending again. "
+            "Some stages have outputs (see flow_get), for example 'needs-development'. When you end such a "
+            "stage, give 'output': the output that happened, or 'next' when none did. The server then does "
+            "the route of the flow: it goes back to a stage (and makes it active), skips stages, or stops "
+            "for the human. The result says which stage is next."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1867,6 +2131,9 @@ TOOLS: list[dict] = [
                 "status": {"type": "string", "enum": list(STEP_STATUSES)},
                 "note": {"type": "string",
                          "description": "One short line, for example 'build ok, 2 tests added'."},
+                "output": {"type": "string",
+                           "description": "With 'done' or 'failed', for a stage that has outputs: the output "
+                                          "ID, or 'next' to go on."},
             },
             "required": ["ticket_id", "status"],
         },
@@ -2082,8 +2349,8 @@ TOOLS: list[dict] = [
         "name": "flow_get",
         "description": (
             "Read a flow profile: the stages of the do-ticket flow in order. Each stage has a "
-            "name, a description, a skill that tells you how to do it, instructions, and 'gate' "
-            "(a human must approve). Give no profile to get the default profile. The human edits "
+            "name, a description, a skill that tells you how to do it, instructions, 'gate' "
+            "(a human must approve), and 'outputs' (what can happen, and where it goes). Give no profile to get the default profile. The human edits "
             "the profiles in the Ticket Progress app; agents use stage_save and profile_save."),
         "inputSchema": {
             "type": "object",
@@ -2123,6 +2390,15 @@ TOOLS: list[dict] = [
                 "skill_path": {"type": "string", "description": "Full path of the SKILL.md. Leave empty: the server finds it."},
                 "gate": {"type": "boolean", "description": "true: a human must approve before the next stage."},
                 "instructions": {"type": "string", "description": "Markdown: how to do the stage, how to know it is done. Max 8000."},
+                "outputs": {"type": "array", "description": (
+                    "Results of the stage that need another way than 'go on', for example a review that finds work "
+                    "to do. Each profile selects where an output goes (routes of profile_save). Max 8. Empty list = "
+                    "none. Not given = keep the outputs of the stage."),
+                    "items": {"type": "object", "properties": {
+                        "id": {"type": "string", "description": "a-z, 0-9, '_' and '-'. Example: 'needs-development'."},
+                        "name": {"type": "string", "description": "Max 60 characters."},
+                        "description": {"type": "string", "description": "When this output happens. Max 300."}},
+                        "required": ["id", "name"]}},
                 "replace": {"type": "boolean", "description": "Change a stage that exists."},
             },
             "required": ["id", "name", "description"],
@@ -2142,6 +2418,18 @@ TOOLS: list[dict] = [
                 "name": {"type": "string", "description": "Short name, max 80 characters."},
                 "description": {"type": "string", "description": "When to use this profile. Max 300."},
                 "stages": {"type": "array", "items": {"type": "string"}, "description": "Stage IDs in order, 1 to 30."},
+                "routes": {"type": "array", "description": (
+                    "Where the stage outputs go in this flow. An output with no route goes to the next stage. Not "
+                    "given = keep the routes of the profile."),
+                    "items": {"type": "object", "properties": {
+                        "from": {"type": "string", "description": "The stage ID that has the output."},
+                        "output": {"type": "string", "description": "The output ID."},
+                        "to": {"type": "string", "description": (
+                            "A stage ID of this flow (an earlier stage: go back; a later one: skip the stages "
+                            "between, but not a human gate), 'next', or 'human' (stop and ask).")},
+                        "max": {"type": "integer", "minimum": 1, "maximum": MAX_ROUTE_MAX,
+                                "description": "How many times a ticket can go back this way. Default 3."}},
+                        "required": ["from", "output", "to"]}},
                 "notes": {"type": "string", "description": "Markdown notes for humans (why the profile is like this)."},
                 "make_default": {"type": "boolean", "description": "Make it the default profile."},
                 "replace": {"type": "boolean", "description": "Change a profile that exists."},
@@ -2278,12 +2566,17 @@ def demo(ticket_id: str = "DEMO-42") -> None:
     run("ticket_start", title="UART DMA drops bytes at 921600 baud", reset=True, profile="firmware",
         jira_url="https://jira.example.com/browse/DEMO-42", branch="fix/DEMO-42-uart-dma")
     # The stages in order, up to the hardware test. The demo answers the gates as the human.
-    for step in read_ticket(ticket_id)["steps"]:
-        n, stage = step["n"], step.get("stage")
+    # The first review finds work to do: the ticket goes back to Implement one time.
+    n, reviewed = 0, False
+    while True:
+        n += 1
+        step = read_ticket(ticket_id)["steps"][n - 1]
+        stage = step.get("stage")
         if stage == "hardware-test":
             run("ticket_step", step=n, status="active", note="Bench B, board rev C")
             break
-        run("ticket_step", step=n, status="active")
+        if step["status"] != "active":
+            run("ticket_step", step=n, status="active")
         if stage == "jira-ticket":
             run("ticket_criteria", criteria=[
                 {"text": "No byte loss at 921600 baud for 10 minutes", "status": "done",
@@ -2293,8 +2586,14 @@ def demo(ticket_id: str = "DEMO-42") -> None:
                 {"text": "Unit test reproduces the old bug", "status": "done",
                  "where": "tests/test_uart_dma.c:31"},
             ])
+        elif stage == "review-loop" and not reviewed:
+            reviewed = True
+            run("ticket_review_round", round=1, confirmed=4, rejected=7, unsure=1, fixed=1, blocking_open=2)
+            run("ticket_step", step=n, status="done", output="needs-development", note="overrun is not counted")
+            n = read_ticket(ticket_id)["current_step"] - 1
+            continue
         elif stage == "review-loop":
-            run("ticket_review_round", round=1, confirmed=4, rejected=7, unsure=1, fixed=4, blocking_open=2)
+            run("ticket_review_round", round=1, confirmed=2, rejected=4, unsure=1, fixed=2, blocking_open=1)
             run("ticket_review_round", round=2, confirmed=1, rejected=3, unsure=1, fixed=1, blocking_open=0)
         elif stage == "mr-ci":
             run("ticket_ci", status="failed", mr_url="https://gitlab.example.com/fw/-/merge_requests/17",
@@ -2309,7 +2608,7 @@ def demo(ticket_id: str = "DEMO-42") -> None:
         if step["gate"]:
             run("ticket_step", step=n, status="waiting", note="Plan is ready. Approve it in the chat.")
             send_chat_answer(ticket_id, open_question(read_ticket(ticket_id))["id"], "Approve")  # the human
-        run("ticket_step", step=n, status="done")
+        run("ticket_step", step=n, status="done", **({"output": GO_NEXT} if step.get("outputs") else {}))
     print(f"\nState file: {ticket_path(ticket_id)}")
 
 
@@ -2516,16 +2815,21 @@ def add_defaults() -> str:
             write_text_atomic(path, stage_file_text(new))
             added.append(f"stages/{sid}.md")
         elif any((current["stages"].get(sid) or {}).get(k) != new.get(k)
-                 for k in ("name", "gate", "skill", "instructions")):
+                 for k in ("name", "gate", "skill", "instructions"))\
+                or clean_outputs((current["stages"].get(sid) or {}).get("outputs")) != new["outputs"]:
             differ.append(f"stages/{sid}.md")
     for pid, pr in defaults.get("profiles", {}).items():
         path = folder / "profiles" / f"{pid}.md"
+        stages = {**{k: clean_stage(v) for k, v in defaults["stages"].items()}, **current["stages"]}
+        order = [x for x in pr.get("stages") or [] if x in stages][:MAX_STAGES]
+        mine = current["profiles"].get(pid) or {}
         if not path.exists():
             data = {"name": _text(pr.get("name"), 80) or pid, "description": _text(pr.get("description"), 300),
-                    "stages": list(pr.get("stages") or [])[:MAX_STAGES], "source": ""}
+                    "stages": order, "routes": clean_routes(pr.get("routes"), order, stages), "source": ""}
             write_text_atomic(path, profile_file_text(data))
             added.append(f"profiles/{pid}.md")
-        elif list((current["profiles"].get(pid) or {}).get("stages") or []) != list(pr.get("stages") or []):
+        elif list(mine.get("stages") or []) != list(pr.get("stages") or []) \
+                or (mine.get("routes") or []) != (pr.get("routes") or []):
             differ.append(f"profiles/{pid}.md")
     lines = [f"Flows folder: {folder}"]
     lines.append("Added: " + (", ".join(added) if added else "nothing (you have all default stages and profiles)"))

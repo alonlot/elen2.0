@@ -5,6 +5,8 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 
+import {cleanOutputs, cleanRoutes, routeTarget} from './flowfiles.js';
+import {goesText} from './flows.js';
 import {hasIcon} from './icon-data.js';
 import * as M from './market.js';
 import {findSkills} from './skills.js';
@@ -617,9 +619,17 @@ class MarketView extends Adw.Bin {
         if (type === 'flow') {
             const g = new Adw.PreferencesGroup({title: `Stages  ${content.stages.length}`,
                 description: 'Claude does them from top to bottom. Click a stage to read its instructions.'});
+            const order = content.stages.map(s => s.id);
+            const byId = Object.fromEntries(content.stages.map(s => [s.id, s]));
+            const routes = cleanRoutes(content.profile.routes, order, byId);
             content.stages.forEach((s, i) => {
+                const goes = cleanOutputs(s.outputs).map(o => {
+                    const r = routes.find(x => x.from === s.id && x.output === o.id);
+                    const target = routeTarget(order, byId, i, r?.to ?? 'next');
+                    return `${o.name}: ${goesText({...target, max: r?.max}, n => content.stages[n - 1].name)}`;
+                });
                 const row = new Adw.ExpanderRow({title: esc(s.name),
-                    subtitle: esc([s.description, s.skill ? `skill: ${s.skill}` : ''].filter(Boolean).join('\n'))});
+                    subtitle: esc([s.description, s.skill ? `skill: ${s.skill}` : '', ...goes].filter(Boolean).join('\n'))});
                 row.add_prefix(img(hasIcon(s.icon) ? s.icon : 'sparkle', 'active', 28));
                 row.add_prefix(lbl(`${i + 1}`, ['tp-stage-num']));
                 if (s.gate)
@@ -640,6 +650,8 @@ class MarketView extends Adw.Bin {
             g.add(skillRow);
             g.add(new Adw.ActionRow({title: 'Human gate', css_classes: ['property'],
                 subtitle: s.gate ? 'yes: Claude stops and waits for your approval' : 'no'}));
+            for (const o of cleanOutputs(s.outputs))
+                g.add(new Adw.ActionRow({title: esc(`If: ${o.name}`), subtitle: esc(o.description), css_classes: ['property']}));
             body.append(g);
             const ig = new Adw.PreferencesGroup({title: 'Instructions'});
             ig.add(codeView(s.instructions || '(none)', 320));

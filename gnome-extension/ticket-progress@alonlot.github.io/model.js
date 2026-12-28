@@ -12,6 +12,7 @@ export function statusIconName(status) {
     return {
         done: 'status-done', active: 'status-active', waiting: 'status-waiting',
         blocked: 'status-blocked', failed: 'status-failed',
+        skipped: 'status-skipped',
     }[status] ?? 'status-pending';
 }
 
@@ -59,7 +60,30 @@ export function steps(ticket) {
 }
 
 export function stepStatus(step) {
-    return ['done', 'active', 'failed', 'waiting'].includes(step?.status) ? step.status : 'pending';
+    return ['done', 'active', 'failed', 'waiting', 'skipped'].includes(step?.status) ? step.status : 'pending';
+}
+
+// The steps that need no more work: done, or skipped by a stage output.
+export function settledCount(ticket) {
+    return steps(ticket).filter(s => ['done', 'skipped'].includes(s?.status)).length;
+}
+
+// The outputs of a step with their route:
+// [{id, name, description, kind, n, max, count, taken, text}]
+//   kind   back | skip | human | next      n: the step where it goes (back, skip)
+//   count  how many times the ticket went this way      taken: it was the last output
+export function stepOutputs(ticket, step) {
+    const list = steps(ticket);
+    return (Array.isArray(step?.outputs) ? step.outputs : []).filter(o => typeof o?.name === 'string').map(o => {
+        const target = ['back', 'skip'].includes(o.kind) ? list.find(s => s.n === o.n) : null;
+        const kind = target ? o.kind : o.kind === 'human' ? 'human' : 'next';
+        const count = int(o.count);
+        const where = target ? `${target.n}. ${str(target.name)}` : kind === 'human' ? 'stop for you' : 'next stage';
+        const times = kind === 'back' ? ` (${count}/${int(o.max)})` : count ? ` (${count})` : '';
+        return {id: str(o.id), name: o.name, description: str(o.description), kind, n: target?.n ?? null, max: int(o.max),
+            count, taken: count > 0 && step.output === o.id,
+            text: `${kind === 'back' ? '↩' : kind === 'skip' ? '↪' : kind === 'human' ? '■' : '→'} ${o.name} → ${where}${times}`};
+    });
 }
 
 export function attentionKey(ticket) {

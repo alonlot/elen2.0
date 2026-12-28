@@ -60,6 +60,7 @@ MAX_SKILL_FILE = 512 * 1024
 MAX_SKILL_TOTAL = 2 * 1024 * 1024
 MAX_PATH_DEPTH = 6
 MAX_STAGES = 30
+MAX_OUTPUTS = 8
 USER_HEADER = "X-User"
 
 SCHEMA = """
@@ -138,7 +139,7 @@ def clean_stage(raw, where: str = "stage") -> dict:
     gate = raw.get("gate", False)
     if not isinstance(gate, bool):
         raise ApiError(400, f"{where}.gate must be true or false.")
-    return {
+    out = {
         "name": text(raw.get("name"), f"{where}.name", 80, required=True),
         "icon": icon,
         "description": text(raw.get("description"), f"{where}.description", 300),
@@ -146,6 +147,49 @@ def clean_stage(raw, where: str = "stage") -> dict:
         "gate": gate,
         "instructions": text(raw.get("instructions"), f"{where}.instructions", 8000),
     }
+    outputs = clean_outputs(raw.get("outputs"), f"{where}.outputs")
+    if outputs:  # only then: the SHA-256 of a stage with no outputs stays the same
+        out["outputs"] = outputs
+    return out
+
+
+def clean_outputs(raw, where: str) -> list:
+    """The results of a stage that need another way than "go on"."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_OUTPUTS:
+        raise ApiError(400, f"{where} must be a list of max {MAX_OUTPUTS} outputs.")
+    out = []
+    for i, o in enumerate(raw, 1):
+        oid = o.get("id") if isinstance(o, dict) else None
+        if not isinstance(oid, str) or not STAGE_ID_RE.match(oid) or oid == "next" or any(x["id"] == oid for x in out):
+            raise ApiError(400, f"{where}[{i}].id must be a different ID (a-z, 0-9, _ and -, not 'next').")
+        out.append({"id": oid, "name": text(o.get("name"), f"{where}[{i}].name", 60, required=True),
+                    "description": text(o.get("description"), f"{where}[{i}].description", 300)})
+    return out
+
+
+def clean_routes(raw, stages: list) -> list:
+    """Where the outputs go in this flow: [{from, output, to, max}]."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_STAGES * MAX_OUTPUTS:
+        raise ApiError(400, "profile.routes must be a list.")
+    outputs = {s["id"]: [o["id"] for o in s.get("outputs", [])] for s in stages}
+    out = []
+    for i, r in enumerate(raw, 1):
+        where = f"profile.routes[{i}]"
+        if not isinstance(r, dict) or not all(isinstance(r.get(k), str) for k in ("from", "output", "to")):
+            raise ApiError(400, f"{where} must have from, output and to.")
+        if r["output"] not in outputs.get(r["from"], []) or (r["to"] not in outputs and r["to"] not in ("next", "human")):
+            raise ApiError(400, f"{where}: the stage or the output is not in the flow.")
+        if any(x["from"] == r["from"] and x["output"] == r["output"] for x in out):
+            raise ApiError(400, f"{where}: the output has two routes.")
+        top = r.get("max", 3)
+        if isinstance(top, bool) or not isinstance(top, int) or not 1 <= top <= 20:
+            raise ApiError(400, f"{where}.max must be from 1 to 20.")
+        out.append({"from": r["from"], "output": r["output"], "to": r["to"], "max": top})
+    return out
 
 
 def check_path(path) -> None:
@@ -234,7 +278,9 @@ def clean_flow(content: dict):
         out.append({"id": sid, **clean_stage(raw, f"stages[{i}]")})
     refs = [s["skill"] for s in out if s["skill"]]
     info = {"stages": len(out), "gates": sum(s["gate"] for s in out)}
-    return ({"profile": {"name": name, "description": description}, "stages": out},
+    routes = clean_routes(profile.get("routes"), out)
+    return ({"profile": {"name": name, "description": description, **({"routes": routes} if routes else {})},
+             "stages": out},
             name, description, "steps", refs, info)
 
 

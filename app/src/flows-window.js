@@ -1,7 +1,8 @@
 // The flow editor: profiles (flows) on the left, the stages of one profile on the right.
 // A second tab is the marketplace (market-view.js).
 // Drag a stage to change the order. A stage has an icon, a name, a description, a skill
-// that tells Claude how to do the stage, instructions, and "human gate".
+// that tells Claude how to do the stage, instructions, "human gate", and outputs: the results
+// that need another way than "go on". Each profile selects where an output goes.
 import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gio from 'gi://Gio';
@@ -10,9 +11,11 @@ import GObject from 'gi://GObject';
 import Gtk from 'gi://Gtk?version=4.0';
 
 import {STAGE_ICONS} from './icon-data.js';
-import {FlowStore, MAX_STAGES, guessIcon} from './flows.js';
+import {MAX_OUTPUTS, MAX_ROUTE_MAX, DEFAULT_ROUTE_MAX} from './flowfiles.js';
+import {FlowStore, MAX_STAGES, guessIcon, makeId} from './flows.js';
 import {MARKET_CSS, MarketView} from './market-view.js';
 import {findSkills, shortDescription, titleFromSkill} from './skills.js';
+import {withRouteLines} from './route-lines.js';
 import {gicon, hbox, img, lbl} from './ui.js';
 
 const esc = s => GLib.markup_escape_text(String(s ?? ''), -1);
@@ -21,6 +24,8 @@ const tilde = p => (p.startsWith(`${GLib.get_home_dir()}/`) ? `~${p.slice(GLib.g
 export const CSS = `
 .tp-stage-row { padding-top: 4px; padding-bottom: 4px; }
 .tp-stage-num { font-weight: bold; font-feature-settings: "tnum"; min-width: 22px; opacity: 0.7; }
+.tp-output-row { background: alpha(currentColor, 0.03); }
+.tp-output-row .title { font-size: 0.93em; }
 .tp-grip { opacity: 0.45; }
 .tp-stage-row:hover .tp-grip { opacity: 0.9; }
 .tp-drop-above { box-shadow: inset 0 3px 0 0 @accent_color; }
@@ -47,6 +52,26 @@ function iconButton(iconName, tooltip, onClick, classes = ['flat']) {
         valign: Gtk.Align.CENTER});
     b.connect('clicked', onClick);
     return b;
+}
+
+// A drop-down for a route: where an output goes. onPick(to) is called after a change.
+function targetDropDown(choices, current, onPick) {
+    const drop = Gtk.DropDown.new_from_strings(choices.map(c => c.label));
+    drop.valign = Gtk.Align.CENTER;
+    drop.tooltip_text = 'Where this flow goes when this happens';
+    drop.selected = Math.max(0, choices.findIndex(c => c.to === current));
+    drop.connect('notify::selected', () => onPick(choices[drop.selected].to));
+    return drop;
+}
+
+// How many times one ticket can go back this way.
+function maxDropDown(current, onPick) {
+    const drop = Gtk.DropDown.new_from_strings(Array.from({length: MAX_ROUTE_MAX}, (_x, i) => `max ${i + 1}×`));
+    drop.valign = Gtk.Align.CENTER;
+    drop.tooltip_text = 'How many times one ticket can go back this way. Then Claude stops and asks you.';
+    drop.selected = current - 1;
+    drop.connect('notify::selected', () => onPick(drop.selected + 1));
+    return drop;
 }
 
 // ---------------------------------------------------------------------------
@@ -145,13 +170,17 @@ class SkillPicker extends Adw.Dialog {
 const StageDialog = GObject.registerClass(
 class StageDialog extends Adw.Dialog {
     // stageId = null: a new stage. preset: fields for a new stage (from a skill).
-    _init(store, stageId, preset, projectDirs, onSaved) {
+    // flow: {profileId, index}: the profile where the human edits the stage (index = the place
+    // of the stage, or the number of stages for a new one). null in the stage library.
+    // newOutput: start with a new empty output.
+    _init(store, stageId, preset, projectDirs, onSaved, flow = null, newOutput = false) {
         const st = stageId ? store.stage(stageId) : null;
         super._init({title: st ? 'Edit stage' : 'New stage', content_width: 600, content_height: 760});
         this._store = store;
         this._stageId = stageId;
         this._projectDirs = projectDirs;
         this._onSaved = onSaved;
+        this._flow = flow;
         const v = {name: '', icon: 'sparkle', description: '', skill: '', skill_path: '', gate: false,
             instructions: '', ...(st ?? {}), ...(preset ?? {})};
         this._icon = v.icon;
@@ -222,7 +251,7 @@ class StageDialog extends Adw.Dialog {
 
         const instGroup = new Adw.PreferencesGroup({title: 'Instructions',
             description: 'What Claude does in this stage, in addition to the skill. Write them when there is ' +
-                'no skill, or to add the rules of this flow. To go back to an earlier stage, use its name.'});
+                'no skill, or to add the rules of this flow. To go to another stage, add a route below.'});
         this._instructions = new Gtk.TextView({wrap_mode: Gtk.WrapMode.WORD_CHAR, top_margin: 10, bottom_margin: 10,
             left_margin: 12, right_margin: 12, accepts_tab: false});
         this._instructions.buffer.text = v.instructions;
@@ -231,6 +260,25 @@ class StageDialog extends Adw.Dialog {
         frame.add_css_class('view');
         instGroup.add(frame);
         page.add(instGroup);
+
+        const flowName = flow ? store.profile(flow.profileId).name : '';
+        this._outputGroup = new Adw.PreferencesGroup({title: 'Routing',
+            description: 'What can happen in this stage that needs another way than the next stage, for example ' +
+                '"Needs development" in a code review. ' + (flow
+                ? `"Go to" is for the flow "${esc(flowName)}" only: each flow has its own.`
+                : 'Open the stage in a flow to select where each case goes.')});
+        const addLabel = lbl('Add route');
+        addLabel.ellipsize = 0;   // the long description must not cut it
+        const addOutput = new Gtk.Button({child: hbox(6, img('plus', 'active', 16), addLabel),
+            css_classes: ['flat'], valign: Gtk.Align.CENTER});
+        addOutput.connect('clicked', () => this._addOutput());
+        this._addOutputButton = addOutput;
+        this._outputGroup.set_header_suffix(addOutput);
+        page.add(this._outputGroup);
+        this._outputs = [];
+        const routed = st && flow ? store.outputsAt(flow.profileId, flow.index) : st?.outputs ?? [];
+        for (const o of routed)
+            this._outputRow({...o});
 
         if (st) {
             const used = store.usage(stageId).map(p => store.profile(p).name);
@@ -245,6 +293,61 @@ class StageDialog extends Adw.Dialog {
         this.set_child(view);
         this._syncSkill();
         this.set_focus(this._name);
+        if (newOutput)
+            this._addOutput();
+    }
+
+    _addOutput() {
+        const out = this._outputRow({id: '', name: '', description: '', to: 'next', max: DEFAULT_ROUTE_MAX});
+        out.row.expanded = true;
+        // After the dialog is drawn, so that it scrolls to the new row.
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
+            out.name.grab_focus();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // One output: its name, when it happens and where it goes in this flow.
+    _outputRow(o) {
+        const row = new Adw.ExpanderRow();
+        const name = new Adw.EntryRow({title: 'If this happens, for example Needs development', text: o.name});
+        const desc = new Adw.EntryRow({title: 'How does Claude know? (optional)', text: o.description});
+        const out = {o, row, name, desc};
+        const sync = () => {
+            row.title = esc(name.text.trim() || 'New route');
+            row.subtitle = esc(desc.text.trim());
+        };
+        name.connect('changed', () => {
+            name.remove_css_class('error');
+            sync();
+        });
+        desc.connect('changed', sync);
+        sync();
+        row.add_row(name);
+        row.add_row(desc);
+        if (this._flow) {
+            const goes = new Adw.ActionRow({title: 'Go to', subtitle: esc(`In the flow "${
+                this._store.profile(this._flow.profileId).name}"`)});
+            const choices = this._store.routeChoices(this._flow.profileId, this._flow.index, o.to);
+            const max = maxDropDown(o.max, n => (o.max = n));
+            const isBack = () => /^[↩↻]/.test(choices.find(c => c.to === o.to)?.label ?? '');
+            max.visible = isBack();
+            goes.add_suffix(max);
+            goes.add_suffix(targetDropDown(choices, o.to, to => {
+                o.to = to;
+                max.visible = isBack();
+            }));
+            row.add_row(goes);
+        }
+        row.add_suffix(iconButton('user-trash-symbolic', 'Delete this route', () => {
+            this._outputs = this._outputs.filter(x => x !== out);
+            this._outputGroup.remove(row);
+            this._addOutputButton.sensitive = true;
+        }));
+        this._outputGroup.add(row);
+        this._outputs.push(out);
+        this._addOutputButton.sensitive = this._outputs.length < MAX_OUTPUTS;
+        return out;
     }
 
     _iconPopover() {
@@ -310,19 +413,45 @@ class StageDialog extends Adw.Dialog {
             this._toasts.add_toast(new Adw.Toast({title: 'Give the stage a name.'}));
             return;
         }
+        const unnamed = this._outputs.find(x => !x.name.text.trim());
+        if (unnamed) {
+            unnamed.row.expanded = true;
+            unnamed.name.add_css_class('error');
+            this._toasts.add_toast(new Adw.Toast({title: 'Give each route a name, or delete it.'}));
+            return;
+        }
+        // An output keeps its ID when its name changes: the routes of all flows use the ID.
+        const taken = new Set(['next', ...this._outputs.map(x => x.o.id)]);
+        for (const x of this._outputs) {
+            x.o.id ||= makeId(x.name.text, taken);
+            taken.add(x.o.id);
+        }
         let id;
         try {
-            id = this._store.saveStage(this._stageId, {
-                name, icon: this._icon, description: this._desc.text, gate: this._gate.active,
-                skill: this._skill.text, skill_path: this._skillPath,
-                instructions: this._instructions.buffer.text,
-            });
+            id = this._store.batch(() => this._write(name));
         } catch (e) {
             this._toasts.add_toast(new Adw.Toast({title: `Cannot save: ${e.message}`}));
             return;
         }
         this.close();
         this._onSaved?.(id);
+    }
+
+    // Save the stage, add a new one to the flow, and save the routes of the flow.
+    _write(name) {
+        const id = this._store.saveStage(this._stageId, {
+            name, icon: this._icon, description: this._desc.text, gate: this._gate.active,
+            skill: this._skill.text, skill_path: this._skillPath,
+            instructions: this._instructions.buffer.text,
+            outputs: this._outputs.map(x => ({id: x.o.id, name: x.name.text, description: x.desc.text})),
+        });
+        if (this._flow) {
+            if (!this._stageId)
+                this._store.addStageToProfile(this._flow.profileId, id);
+            for (const {o} of this._outputs)
+                this._store.setRoute(this._flow.profileId, id, o.id, {to: o.to, max: o.max});
+        }
+        return id;
     }
 });
 
@@ -406,7 +535,7 @@ class FlowsWindow extends Adw.Window {
         content.add_top_bar(this._contentHeader);
         this._body = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 24,
             margin_top: 24, margin_bottom: 32, margin_start: 12, margin_end: 12});
-        this._scroll = new Gtk.ScrolledWindow({child: new Adw.Clamp({maximum_size: 820, child: this._body}),
+        this._scroll = new Gtk.ScrolledWindow({child: new Adw.Clamp({maximum_size: 880, child: this._body}),
             vexpand: true, hscrollbar_policy: Gtk.PolicyType.NEVER});
         content.set_content(this._scroll);
         this._contentPage = new Adw.NavigationPage({title: 'Profile', child: content});
@@ -580,7 +709,8 @@ class FlowsWindow extends Adw.Window {
         this._body.append(info);
 
         const stages = new Adw.PreferencesGroup({title: `Stages  ${p.stages.length}`,
-            description: 'Claude does the stages from top to bottom. Drag a stage to change the order.'});
+            description: 'Claude does the stages from top to bottom. Drag a stage to change the order. ' +
+                'Routing: below a stage, select where the flow goes when something happens.'});
         const add = new Gtk.MenuButton({child: hbox(6, img('plus', 'active', 16), lbl('Add stage')),
             css_classes: ['flat'], valign: Gtk.Align.CENTER});
         add.set_popover(this._addStagePopover(id));
@@ -592,8 +722,44 @@ class FlowsWindow extends Adw.Window {
             empty.add_prefix(img('sparkle', 'muted', 26));
             stages.add(empty);
         }
-        p.stages.forEach((sid, index) => stages.add(this._stageRow(id, sid, index, p.stages.length)));
-        this._body.append(stages);
+        const rows = [];
+        const edges = [];
+        p.stages.forEach((sid, index) => {
+            rows.push(this._stageRow(id, sid, index, p.stages.length));
+            stages.add(rows[index]);
+            for (const o of store.outputsAt(id, index)) {
+                const from = this._outputRow(id, sid, index, o);
+                stages.add(from);
+                if (o.kind !== 'next')
+                    edges.push({from, index, o});
+            }
+        });
+        this._body.append(withRouteLines(stages, edges.map(({from, index, o}) => (
+            {from, to: o.n ? rows[o.n - 1] : null, a: index, b: o.n - 1, kind: o.kind}))));
+    }
+
+    // Below a stage: one output, and where it goes in this profile.
+    _outputRow(profileId, sid, index, o) {
+        const [icon, color] = {back: ['loops', 'waiting'], skip: ['external', 'active'],
+            human: ['status-blocked', 'blocked']}[o.kind] ?? ['status-pending', 'muted'];
+        const warning = o.over
+            ? `Cannot skip "${this._store.stage(o.over).name}": Claude stops and asks you. Select another stage.` : '';
+        const row = new Adw.ActionRow({title: esc(`If: ${o.name}`), subtitle: esc(warning || o.description),
+            subtitle_lines: 2, css_classes: ['tp-output-row']});
+        if (warning)
+            row.add_css_class('tp-warn-text');
+        const prefix = img(icon, color, 18);
+        prefix.margin_start = 62;
+        row.add_prefix(prefix);
+        // Defer the save: it rebuilds the rows, and the drop-down must close first.
+        const save = fields => GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._store.setRoute(profileId, sid, o.id, fields);
+            return GLib.SOURCE_REMOVE;
+        });
+        if (o.kind === 'back')
+            row.add_suffix(maxDropDown(o.max, max => save({max})));
+        row.add_suffix(targetDropDown(this._store.routeChoices(profileId, index, o.to), o.to, to => save({to})));
+        return row;
     }
 
     _stageText(st) {
@@ -621,7 +787,7 @@ class FlowsWindow extends Adw.Window {
         row.add_prefix(grip);
         if (st.gate)
             row.add_suffix(tag('HUMAN'));
-        row.connect('activated', () => this._editStage(sid, null));
+        row.connect('activated', () => this._editStage(sid, null, profileId, index));
 
         // Row menu: the same moves as drag and drop, also for the keyboard.
         const actions = new Gio.SimpleActionGroup();
@@ -630,7 +796,8 @@ class FlowsWindow extends Adw.Window {
             a.connect('activate', fn);
             actions.add_action(a);
         };
-        act('edit', () => this._editStage(sid, null));
+        act('edit', () => this._editStage(sid, null, profileId, index));
+        act('output', () => this._editStage(sid, null, profileId, index, true), st.outputs.length < MAX_OUTPUTS);
         act('up', () => this._store.moveStage(profileId, index, index - 1), index > 0);
         act('down', () => this._store.moveStage(profileId, index, index + 1), index < count - 1);
         act('top', () => this._store.moveStage(profileId, index, 0), index > 0);
@@ -639,6 +806,7 @@ class FlowsWindow extends Adw.Window {
         row.insert_action_group('stage', actions);
         const menu = new Gio.Menu();
         menu.append('Edit stage', 'stage.edit');
+        menu.append('Add route…', 'stage.output');
         const move = new Gio.Menu();
         move.append('Move up', 'stage.up');
         move.append('Move down', 'stage.down');
@@ -758,9 +926,10 @@ class FlowsWindow extends Adw.Window {
             const st = store.stage(sid);
             const used = store.usage(sid).map(p => store.profile(p).name);
             const row = new Adw.ActionRow({title: esc(st.name),
-                subtitle: esc([this._stageText(st), used.length ? `in: ${used.join(', ')}` : 'not in a profile']
+                subtitle: esc([this._stageText(st),
+                    st.outputs.length ? `routing: ${st.outputs.map(o => o.name).join(', ')}` : '', used.length ? `in: ${used.join(', ')}` : 'not in a profile']
                     .filter(Boolean).join('\n')),
-                subtitle_lines: 3, activatable: true});
+                subtitle_lines: 4, activatable: true});
             row.add_prefix(img(st.icon, used.length ? 'active' : 'muted', 30));
             if (st.gate)
                 row.add_suffix(tag('HUMAN'));
@@ -772,13 +941,13 @@ class FlowsWindow extends Adw.Window {
         this._body.append(group);
     }
 
-    // Open the stage editor. addTo: a profile that gets the new stage at the end.
-    _editStage(stageId, preset, addTo = null) {
+    // Open the stage editor. profileId, index: the stage in this profile (its outputs get
+    // their targets there). A new stage goes to the end of the profile.
+    _editStage(stageId, preset, profileId = null, index = null, newOutput = false) {
+        const flow = profileId ? {profileId, index: index ?? this._store.profile(profileId).stages.length} : null;
         new StageDialog(this._store, stageId, preset, this._projectDirs, id => {
-            if (!stageId && addTo)
-                this._store.addStageToProfile(addTo, id);
             this._toast(stageId ? 'Stage saved' : `Stage "${this._store.stage(id).name}" added`);
-        }).present(this);
+        }, flow, newOutput).present(this);
     }
 
     _stageFromSkill(addTo = null) {

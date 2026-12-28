@@ -78,7 +78,12 @@ class Base(unittest.TestCase):
             if step.get("stage") == tp.VERIFY_STAGE:
                 self.passing_repo()
                 self.ok("ticket_run_tests")
-            self.ok("ticket_step", step=k, status="done")
+            self.done(k)
+
+    def done(self, k):
+        """End step k and go on to the next stage."""
+        step = self.state()["steps"][k - 1]
+        return self.ok("ticket_step", step=k, status="done", **({"output": "next"} if step["outputs"] else {}))
 
     def passing_repo(self):
         """A git repository in the project folder whose test command passes."""
@@ -489,6 +494,163 @@ ICON_NAMES = set(re.findall(r"^    '?([a-z-]+)'?:", (HERE.parent / "gnome-extens
                  "ticket-progress@alonlot.github.io" / "icon-data.js").read_text(), re.M))
 
 
+class OutputTest(Base):
+    """Stage outputs, and the routes of a profile."""
+    def flow(self, routes, stages=("plan", "code", "cr", "extra", "ship"), gate="plan", **ticket):
+        for sid in dict.fromkeys(stages):
+            outs = [{"id": "needs-development", "name": "Needs development", "description": "Work is missing."},
+                    {"id": "trivial", "name": "Trivial"}] if sid == "cr" else []
+            self.ok("stage_save", id=sid, name=sid.title(), description="x", instructions="x", replace=True,
+                    gate=sid == gate, outputs=outs)
+        text = self.ok("profile_save", id="p", name="P", stages=list(stages), routes=routes, replace=True)
+        self.start = self.ok("ticket_start", profile="p", reset=True)
+        return text
+
+    def statuses(self):
+        return [s["status"] for s in self.state()["steps"]]
+
+    BACK = {"from": "cr", "output": "needs-development", "to": "code", "max": 2}
+
+    def test_go_back_and_limit(self):
+        text = self.flow([self.BACK])
+        self.assertIn("cr/trivial", text)  # no route: the agent is told
+        self.assertIn("go back to stage 2 (Code), max 2 times", self.start)
+        stage = json.loads(self.ok("flow_get", profile="p"))["stages"][2]
+        self.assertEqual([o["id"] for o in stage["outputs"]], ["needs-development", "trivial", "next"])
+        self.reach(3)
+        self.ok("ticket_step", step=3, status="active")
+        # Claude must say which output happened.
+        text, err = self.call("ticket_step", step=3, status="done")
+        self.assertTrue(err)
+        self.assertIn("- needs-development: Needs development (Work is missing.): go back", text)
+        self.assertTrue(self.call("ticket_step", step=3, status="done", output="nope")[1])
+        self.assertTrue(self.call("ticket_step", step=3, status="active", output="trivial")[1])
+        text = self.ok("ticket_step", step=3, status="done", output="needs-development", note="no overrun test")
+        self.assertIn("back to step 2 (Code). It is active now", text)
+        s = self.state()
+        self.assertEqual(self.statuses(), ["done", "active", "pending", "pending", "pending"])
+        self.assertEqual((s["current_step"], s["steps"][1]["runs"]), (2, 2))
+        self.assertIn("no overrun test", s["steps"][1]["note"])
+        self.assertEqual((s["steps"][2]["output"], s["steps"][2]["outputs"][0]["count"]), ("needs-development", 1))
+        # Not possible to go on without the work.
+        self.assertTrue(self.call("ticket_step", step=4, status="active")[1])
+        for _ in range(2):
+            self.ok("ticket_step", step=2, status="done")
+            self.ok("ticket_step", step=3, status="active")
+            text, err = self.call("ticket_step", step=3, status="failed", output="needs-development")
+        self.assertTrue(err)
+        self.assertIn("STOP", text)
+        self.assertEqual(self.state()["status"], "blocked")
+        self.assertEqual(self.state()["steps"][2]["outputs"][0]["count"], 2)
+        self.assertEqual(self.statuses()[2], "active")
+
+    def test_skip_and_back_again(self):
+        self.flow([{"from": "cr", "output": "trivial", "to": "ship"}])
+        self.reach(3)
+        self.ok("ticket_step", step=3, status="active")
+        self.assertTrue(self.call("ticket_step", step=3, status="failed", output="trivial")[1])
+        self.assertIn("step 5 (Ship)", self.ok("ticket_step", step=3, status="done", output="trivial"))
+        self.assertEqual(self.statuses(), ["done", "done", "done", "skipped", "pending"])
+        self.assertEqual(tp.next_step(self.state())["n"], 5)
+        self.ok("ticket_step", step=5, status="active")
+        self.ok("ticket_step", step=2, status="active")
+        self.assertEqual(self.statuses(), ["done", "active", "pending", "pending", "pending"])
+        self.assertEqual(self.state()["steps"][3]["note"], "")
+        self.ok("ticket_step", step=2, status="done")
+        self.ok("ticket_step", step=3, status="active")
+        self.ok("ticket_step", step=3, status="done", output="trivial")
+        self.ok("ticket_step", step=5, status="active")
+        self.ok("ticket_step", step=5, status="done")
+        self.ok("ticket_finish", summary="x")
+
+    def test_route_to_the_human(self):
+        self.flow([{**self.BACK, "to": "human"}])
+        self.reach(3)
+        self.ok("ticket_step", step=3, status="active")
+        self.assertIn("stops here", self.ok("ticket_step", step=3, status="done", output="needs-development", note="why"))
+        s = self.state()
+        self.assertEqual((s["status"], s["steps"][2]["status"]), ("blocked", "active"))
+        self.assertIn("Cr: Needs development", s["attention"]["message"])
+        self.ok("ticket_step", step=3, status="done", output="next")
+        self.assertTrue(self.call("ticket_step", step=5, status="active")[1])
+
+    def test_a_route_cannot_skip_a_gate(self):
+        route = {"from": "cr", "output": "trivial", "to": "ship"}
+        with self.assertRaisesRegex(AssertionError, "must not be skipped"):
+            self.flow([route], gate="extra")
+        self.flow([], gate="extra")
+        path = self.folder / "profiles" / "p.md"  # by hand
+        path.write_text(path.read_text().replace("\n---\n", "\nroutes:\n  - " + json.dumps(route) + "\n---\n"))
+        self.assertIn("skips the stage extra", " ".join(tp.load_flows_full()[2]))
+        self.ok("ticket_start", profile="p", reset=True)
+        self.reach(3)
+        self.ok("ticket_step", step=3, status="active")
+        self.ok("ticket_step", step=3, status="done", output="trivial")
+        self.assertEqual(self.state()["status"], "blocked")
+        self.assertIn("Extra", self.state()["attention"]["message"])
+
+    def test_an_old_approval_does_not_count(self):
+        self.flow([{**self.BACK, "to": "plan"}])
+        self.reach(3)
+        self.ok("ticket_step", step=3, status="active")
+        time.sleep(0.01)
+        self.ok("ticket_step", step=3, status="done", output="needs-development")
+        self.assertIn("human gate", self.call("ticket_step", step=1, status="done")[0])
+        self.approve(1)
+        self.ok("ticket_step", step=1, status="done")
+
+    def test_a_gate_can_go_back_without_an_approval(self):
+        self.flow([self.BACK], gate="cr")
+        self.reach(3)
+        self.ok("ticket_step", step=3, status="active")
+        self.approve(3, "Request changes", "add a test")
+        self.assertIn("asked for changes", self.call("ticket_step", step=3, status="done", output="next")[0])
+        self.ok("ticket_step", step=3, status="done", output="needs-development")
+        self.assertEqual(self.state()["current_step"], 2)
+
+    def test_same_stage_two_times(self):
+        self.flow([self.BACK], stages=("code", "cr", "code", "cr"))
+        self.assertEqual([s["outputs"][0]["n"] for s in self.state()["steps"] if s["outputs"]], [1, 3])
+
+    def test_files_and_refusals(self):
+        self.flow([self.BACK])
+        text = (self.folder / "profiles" / "p.md").read_text()
+        self.assertIn('  - {"from": "cr", "max": 2, "output": "needs-development", "to": "code"}', text)
+        # Not given: the outputs and the routes stay.
+        self.ok("stage_save", id="cr", name="CR", description="x", instructions="y", replace=True)
+        self.ok("profile_save", id="p", name="P2", stages=["code", "cr"], replace=True)
+        flows, _, problems = tp.load_flows_full()
+        self.assertEqual((flows["profiles"]["p"]["routes"], problems), ([self.BACK], []))
+        self.assertEqual(len(flows["stages"]["cr"]["outputs"]), 2)
+        for bad in ([{"id": "next", "name": "x"}], [{"id": "a"}], "x", [{"id": "a", "name": "A"}] * 2):
+            self.assertTrue(self.call("stage_save", id="new", name="N", description="x", instructions="x", outputs=bad)[1])
+        for bad in ([{**self.BACK, "to": "ghost"}], [{**self.BACK, "output": "ghost"}], [{**self.BACK, "max": 0}],
+                    [self.BACK, {**self.BACK, "to": "cr"}], ["x"], {}):
+            self.assertTrue(self.call("profile_save", id="p", name="P", stages=["code", "cr"], routes=bad, replace=True)[1], bad)
+        # The output is deleted: its route is a problem and is ignored.
+        self.ok("stage_save", id="cr", name="CR", description="x", instructions="y", outputs=[], replace=True)
+        flows, _, problems = tp.load_flows_full()
+        self.assertEqual(flows["profiles"]["p"]["routes"], [])
+        self.assertIn("not in this flow", problems[0])
+
+    def test_default_routes(self):
+        flows, _ = tp.load_flows()
+        raw = json.loads(tp.default_flows_path().read_text())
+        for pid, pr in raw["profiles"].items():
+            self.assertEqual(tp.route_problems(pr["routes"], pr["stages"], raw["stages"]), [], pid)
+            self.assertEqual(tp.no_route(flows["profiles"][pid], flows["stages"]), [], pid)
+
+    def test_ticket_from_an_old_version(self):
+        self.flow([self.BACK])
+        t = self.state()
+        for s in t["steps"]:
+            s.pop("outputs"), s.pop("output")
+        (self.dir / "T-1.json").write_text(json.dumps(t))
+        self.ok("ticket_step", step=1, status="active")
+        self.approve(1)
+        self.ok("ticket_step", step=1, status="done")
+
+
 class FlowFilesTest(Base):
     def test_front_matter_round_trip(self):
         values = [("name", "Plan: the 'hard' part"), ("icon", "plan"), ("description", "yes"),
@@ -776,7 +938,7 @@ class HookTest(Base):
         gate = next(s["n"] for s in self.state()["steps"] if s["gate"])
         for n in range(1, gate):
             self.ok("ticket_step", step=n, status="active")
-            self.ok("ticket_step", step=n, status="done")
+            self.done(n)
         self.ok("ticket_step", step=gate, status="waiting", note="Approve the plan?")
         self.assertTrue(self.denied("Edit"))
         self.assertEqual(self.hook(prompt="/compact"), "")  # a command is not an answer
@@ -885,9 +1047,9 @@ class LockTest(Base):
         self.ok("ticket_step", step=2, status="active")
         self.ok("ticket_step", step=2, status="done")  # Claude says it passes; it does not
         self.ok("ticket_step", step=3, status="active")
-        self.assertIn("ran the tests in this stage", self.call("ticket_step", step=3, status="done")[0])
+        self.assertIn("ran the tests in this stage", self.call("ticket_step", step=3, status="done", output="next")[0])
         self.ok("ticket_run_tests")
-        self.assertIn("last test run failed", self.call("ticket_step", step=3, status="done")[0])
+        self.assertIn("last test run failed", self.call("ticket_step", step=3, status="done", output="next")[0])
         # Back to Implement, fix the product code, then verify again.
         self.ok("ticket_step", step=2, status="active")
         (self.repo / "src.c").write_text("int x; /* FIXED */\n")
@@ -896,9 +1058,31 @@ class LockTest(Base):
         self.assertIn("PASSED", self.ok("ticket_run_tests"))
         # A change after the passing run: run again.
         (self.repo / "src.c").write_text("int x; /* FIXED */ int y;\n")
-        self.assertIn("changed after the passing", self.call("ticket_step", step=3, status="done")[0])
+        self.assertIn("changed after the passing", self.call("ticket_step", step=3, status="done", output="next")[0])
         self.ok("ticket_run_tests")
-        self.ok("ticket_step", step=3, status="done")
+        self.ok("ticket_step", step=3, status="done", output="next")
+
+    def test_failed_tests_can_go_back(self):
+        self.ok("profile_save", id="tdd", name="TDD", stages=["lock-test", "implement-to-tests", "verify-tests"], routes=[
+            {"from": "verify-tests", "output": "tests-fail", "to": "implement-to-tests"}])
+        self.ok("ticket_start", profile="tdd", reset=True)
+        self.ok("ticket_step", step=1, status="active")
+        self.ok("ticket_run_tests")
+        self.ok("ticket_lock_tests", files=["tests/test_uart.c"])
+        self.done(1)
+        self.ok("ticket_step", step=2, status="active")
+        self.done(2)
+        self.ok("ticket_step", step=3, status="active")
+        self.ok("ticket_run_tests")
+        # A changed locked test cannot go back to a stage after the lock.
+        test_file = self.repo / "tests" / "test_uart.c"
+        original = test_file.read_text()
+        test_file.write_text("x")
+        self.assertIn("locked test files changed", self.call("ticket_step", step=3, status="done", output="tests-fail")[0])
+        test_file.write_text(original)
+        self.ok("ticket_step", step=3, status="done", output="tests-fail")
+        self.assertEqual(self.state()["current_step"], 2)
+        self.assertTrue(self.state()["locked_tests"])
 
     def deny(self, tool, **kw):
         out = self.hook(tool, **kw)

@@ -9,6 +9,7 @@ export const STATUS_HEX = {
     blocked: '#ff545c',
     failed: '#ff545c',
     pending: '#8c949e',
+    skipped: '#8c949e',
     muted: '#c3c9d1',
     white: '#ffffff',
 };
@@ -47,6 +48,7 @@ export const ICONS = {
     'status-blocked': '<path class="d" d="M8.2 2.5h7.6l5.7 5.7v7.6l-5.7 5.7H8.2l-5.7-5.7V8.2z"/><path d="M12 7.5v5.2M12 16.4v.01"/>',
     'status-failed': '<circle class="d" cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
     'status-pending': '<circle cx="12" cy="12" r="8.5" stroke-dasharray="2.6 3.07"/>',
+    'status-skipped': '<circle cx="12" cy="12" r="9" stroke-opacity=".45"/><path d="M8 8.5l3.5 3.5L8 15.5M13 8.5l3.5 3.5-3.5 3.5"/>',
     'status-partial': '<circle cx="12" cy="12" r="9"/><path class="f" d="M12 3a9 9 0 0 1 0 18z"/>',
 
     // ---- sections, links, actions ----

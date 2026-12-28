@@ -8,12 +8,13 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {STATUS_HEX} from './icon-data.js';
 import {
-    CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, int, liveIcon, pickTicket, shortThreadId,
-    statusIconName, statusOf, stepIconName, stepStatus, steps, str,
+    CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, int, liveIcon, pickTicket, settledCount, shortThreadId,
+    statusIconName, statusOf, stepIconName, stepOutputs, stepStatus, steps, str,
 } from './model.js';
 import {TicketStore, defaultStateDir} from './store.js';
 import {openQuestion, pendingCount, sendToAgent} from './inbox.js';
 import {openThread, threadOf} from './t3.js';
+import {withRouteLines} from './route-lines.js';
 import {gicon, hbox, img, lbl} from './ui.js';
 
 const CSS = `
@@ -43,6 +44,7 @@ const CSS = `
 .tp-dot.blocked { background: ${STATUS_HEX.blocked}; }
 .tp-mono { font-family: monospace; }
 .tp-step-active { background: alpha(${STATUS_HEX.active}, 0.12); }
+.tp-step-skipped { opacity: 0.55; }
 .tp-step-waiting { background: alpha(${STATUS_HEX.waiting}, 0.12); }
 .tp-step-failed { background: alpha(${STATUS_HEX.failed}, 0.12); }
 progressbar.tp-progress trough { min-height: 8px; border-radius: 4px; }
@@ -215,7 +217,7 @@ class TicketWindow extends Adw.ApplicationWindow {
             texts.append(lbl(t.id, ['heading']));
             if (t.title)
                 texts.append(lbl(t.title, ['dim-label', 'caption']));
-            const done = steps(t).filter(s => s.status === 'done').length;
+            const done = settledCount(t);
             texts.append(lbl(status === 'active' ? `${done}/${steps(t).length} steps` : STATUS_TEXT[status],
                 ['caption', 'tp-status', status]));
             const box = hbox(12, img(name, color, 28), texts);
@@ -325,7 +327,7 @@ class TicketWindow extends Adw.ApplicationWindow {
         box.append(top);
 
         const list = steps(ticket);
-        const done = list.filter(s => s.status === 'done').length;
+        const done = settledCount(ticket);
         const progress = new Gtk.ProgressBar({fraction: list.length ? done / list.length : 0,
             css_classes: ['tp-progress'], show_text: false, hexpand: true});
         box.append(hbox(12, progress, lbl(`${done}/${list.length} steps · ${duration(ticket.created,
@@ -369,12 +371,22 @@ class TicketWindow extends Adw.ApplicationWindow {
 
     _buildSteps(ticket) {
         const group = this._group('Steps', 'steps');
+        const rows = new Map();
+        const outputs = [];
         for (const step of steps(ticket)) {
             const status = stepStatus(step);
+            // The outputs of the stage and where they go. Bold: the ticket went this way.
+            const ways = stepOutputs(ticket, step);
+            const wayText = ways.map(o => {
+                const t = GLib.markup_escape_text(o.text, -1);
+                return o.count ? `<b>${t}</b>` : t;
+            });
             const row = new Adw.ActionRow({
                 title: GLib.markup_escape_text(`${int(step.n)}. ${str(step.name)}`, -1),
-                subtitle: GLib.markup_escape_text(str(step.note), -1),
+                subtitle: [GLib.markup_escape_text(str(step.note), -1), ...wayText].filter(Boolean).join('\n'),
             });
+            rows.set(step.n, row);
+            ways.forEach((o, i) => outputs.push({step, o, dy: (i - (ways.length - 1) / 2) * 12}));
             if (status !== 'pending')
                 row.add_css_class(`tp-step-${status}`);
             row.add_prefix(img(stepIconName(step), status, 26));
@@ -396,7 +408,9 @@ class TicketWindow extends Adw.ApplicationWindow {
                 row.add_suffix(img(statusIconName(status), status, 18));
             group.add(row);
         }
-        return group;
+        return withRouteLines(group, outputs.filter(({o}) => o.kind !== 'next').map(({step, o, dy}) => ({
+            from: rows.get(step.n), to: o.n ? rows.get(o.n) : null, a: step.n, b: o.n, kind: o.kind, dim: !o.count, dy,
+        })));
     }
 
     _dots(count, limit, colorOf) {

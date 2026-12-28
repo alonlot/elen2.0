@@ -55,7 +55,14 @@
    "skill": "",
    "skill_path": "",
    "gate": false,
-   "instructions": "For each round: 1. Write the diff against the base branch to a file. 2. Start these agents in parallel, 2 runs each, with the diff file, the ticket and the plan: cr-local, cr-system, focus, pr-review-toolkit pr-test-analyzer, pr-review-toolkit silent-failure-hunter. 3. Give all findings from all runs to the verifier agent. Keep the focus (ticket) findings in a separate list. 4. Fix only CONFIRMED findings with severity blocking or should-fix. Put nits and UNSURE findings in a list for the MR description. 5. Run the cheap checks again. 6. Call ticket_review_round with the counts, and ticket_criteria with the focus result. Stop the loop when the verifier returns zero CONFIRMED blocking findings. Stop and report to the human if round 3 ends with a CONFIRMED blocking finding, or if the same finding comes back after a fix."
+   "instructions": "For each round: 1. Write the diff against the base branch to a file. 2. Start these agents in parallel, 2 runs each, with the diff file, the ticket and the plan: cr-local, cr-system, focus, pr-review-toolkit pr-test-analyzer, pr-review-toolkit silent-failure-hunter. 3. Give all findings from all runs to the verifier agent. Keep the focus (ticket) findings in a separate list. 4. Fix only CONFIRMED findings with severity blocking or should-fix. Put nits and UNSURE findings in a list for the MR description. 5. Run the cheap checks again. 6. Call ticket_review_round with the counts, and ticket_criteria with the focus result. If a CONFIRMED finding needs more than a small fix, end the stage with the output needs-development and put the findings in the note. Stop the loop when the verifier returns zero CONFIRMED blocking findings. Stop and report to the human if round 3 ends with a CONFIRMED blocking finding, or if the same finding comes back after a fix.",
+   "outputs": [
+    {
+     "id": "needs-development",
+     "name": "Needs development",
+     "description": "A CONFIRMED finding needs more than a small fix: new code, new tests or another approach."
+    }
+   ]
   },
   "final-checks": {
    "name": "Final checks",
@@ -73,7 +80,14 @@
    "skill": "",
    "skill_path": "",
    "gate": false,
-   "instructions": "Commit with the ticket ID in the message. Push. Open a DRAFT merge request and call ticket_ci with status running and mr_url. Watch the pipeline until it ends, then call ticket_ci with passed or failed. If it fails: read the failed job log, find the cause, fix the code, and call ticket_ci with fix_push true. If the fix changes code, go back to the Cheap checks stage. If a job fails and then passes with no code change, report it as flaky. After 3 fix pushes with a failed pipeline, stop and report."
+   "instructions": "Commit with the ticket ID in the message. Push. Open a DRAFT merge request and call ticket_ci with status running and mr_url. Watch the pipeline until it ends, then call ticket_ci with passed or failed. If it fails: read the failed job log, find the cause, fix the code, and call ticket_ci with fix_push true. If the fix changes code, end the stage with the output code-changed: the flow runs the checks again. If a job fails and then passes with no code change, report it as flaky. After 3 fix pushes with a failed pipeline, stop and report.",
+   "outputs": [
+    {
+     "id": "code-changed",
+     "name": "Code changed",
+     "description": "You changed code to fix the pipeline."
+    }
+   ]
   },
   "hardware-test": {
    "name": "Hardware test",
@@ -82,7 +96,14 @@
    "skill": "hardware-test",
    "skill_path": "",
    "gate": false,
-   "instructions": "Test the commit that passed CI. Write the pass criteria before the test. Save the logs and measurements. If a test fails: fix the code, then go back to the Cheap checks stage. If the change cannot change the behavior on the hardware (for example only host tools or documents), ask the human with ticket_ask if the bench test can be skipped. Only if they agree: set this stage to done with the reason in the note."
+   "instructions": "Test the commit that passed CI. Write the pass criteria before the test. Save the logs and measurements. If a test fails: fix the code, then end the stage with the output code-changed: the flow runs the checks again. If the change cannot change the behavior on the hardware (for example only host tools or documents), ask the human with ticket_ask if the bench test can be skipped. Only if they agree: set this stage to done with the reason in the note.",
+   "outputs": [
+    {
+     "id": "code-changed",
+     "name": "Code changed",
+     "description": "A bench test failed and you changed the code."
+    }
+   ]
   },
   "hand-over": {
    "name": "Hand over",
@@ -109,7 +130,14 @@
    "skill": "risk-tier",
    "skill_path": "",
    "gate": false,
-   "instructions": "List the files that the change will touch, new files too. Run the risk-tier skill on this list and save the tier with ticket_log. If the tier is high and this ticket does not use the high-risk profile: call ticket_needs_human and tell the human to start again with /do-ticket <TICKET-ID> profile high-risk. No rules file: ask the human for the tier with ticket_ask. Never change the rules file."
+   "instructions": "List the files that the change will touch, new files too. Run the risk-tier skill on this list and save the tier with ticket_log. If the tier is high and this ticket does not use the high-risk profile: end the stage with the output high-risk and tell the human to start again with /do-ticket <TICKET-ID> profile high-risk. No rules file: ask the human for the tier with ticket_ask. Never change the rules file.",
+   "outputs": [
+    {
+     "id": "high-risk",
+     "name": "High risk",
+     "description": "The tier is high and the flow is not made for high risk work."
+    }
+   ]
   },
   "grill-the-plan": {
    "name": "Grill the plan",
@@ -136,7 +164,14 @@
    "skill": "",
    "skill_path": "",
    "gate": true,
-   "instructions": "Show the human each locked test: the criterion, the input, the expected value and its source, and the failure output. Ask for the approval with status waiting. Request changes: go back to the Lock the test stage, change the tests, lock them again, and come back here."
+   "instructions": "Show the human each locked test: the criterion, the input, the expected value and its source, and the failure output. Ask for the approval with status waiting. Request changes: end the stage with the output change-tests. The flow goes back: change the tests, lock them again, and come back here.",
+   "outputs": [
+    {
+     "id": "change-tests",
+     "name": "Change the tests",
+     "description": "The human wants other tests or other expected values."
+    }
+   ]
   },
   "implement-to-tests": {
    "name": "Implement",
@@ -163,7 +198,14 @@
    "skill": "",
    "skill_path": "",
    "gate": false,
-   "instructions": "Call ticket_run_tests. The server runs the same test command as at the lock and records the result. Do not change code in this stage. If the run fails: go back to the Implement stage (ticket_step active), fix the product code, then come back here and run again. Never change the locked tests. Show the summary of the output (the number of tests, the locked tests that pass). Done when: the last server run passed and the code did not change after it. The server refuses done in other cases."
+   "instructions": "Call ticket_run_tests. The server runs the same test command as at the lock and records the result. Do not change code in this stage. If the run fails: end the stage with the output tests-fail. The flow then goes back to the work stage: fix the product code, then come back here and run again. Never change the locked tests. Show the summary of the output (the number of tests, the locked tests that pass). Done when: the last server run passed and the code did not change after it. The server refuses done in other cases.",
+   "outputs": [
+    {
+     "id": "tests-fail",
+     "name": "Tests fail",
+     "description": "The server run of the tests failed."
+    }
+   ]
   }
  },
  "profiles": {
@@ -184,6 +226,38 @@
     "mr-ci",
     "hardware-test",
     "hand-over"
+   ],
+   "routes": [
+    {
+     "from": "scope-and-risk",
+     "output": "high-risk",
+     "to": "human",
+     "max": 3
+    },
+    {
+     "from": "verify-tests",
+     "output": "tests-fail",
+     "to": "implement-to-tests",
+     "max": 3
+    },
+    {
+     "from": "review-loop",
+     "output": "needs-development",
+     "to": "implement-to-tests",
+     "max": 3
+    },
+    {
+     "from": "mr-ci",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    },
+    {
+     "from": "hardware-test",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    }
    ]
   },
   "small-change": {
@@ -197,6 +271,20 @@
     "review-loop",
     "mr-ci",
     "hand-over"
+   ],
+   "routes": [
+    {
+     "from": "review-loop",
+     "output": "needs-development",
+     "to": "implement",
+     "max": 3
+    },
+    {
+     "from": "mr-ci",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    }
    ]
   },
   "bug-fix": {
@@ -214,6 +302,38 @@
     "mr-ci",
     "hardware-test",
     "hand-over"
+   ],
+   "routes": [
+    {
+     "from": "scope-and-risk",
+     "output": "high-risk",
+     "to": "human",
+     "max": 3
+    },
+    {
+     "from": "verify-tests",
+     "output": "tests-fail",
+     "to": "implement-to-tests",
+     "max": 3
+    },
+    {
+     "from": "review-loop",
+     "output": "needs-development",
+     "to": "implement-to-tests",
+     "max": 3
+    },
+    {
+     "from": "mr-ci",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    },
+    {
+     "from": "hardware-test",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    }
    ]
   },
   "high-risk": {
@@ -235,6 +355,44 @@
     "mr-ci",
     "hardware-test",
     "hand-over"
+   ],
+   "routes": [
+    {
+     "from": "scope-and-risk",
+     "output": "high-risk",
+     "to": "next",
+     "max": 3
+    },
+    {
+     "from": "test-review",
+     "output": "change-tests",
+     "to": "lock-test",
+     "max": 3
+    },
+    {
+     "from": "verify-tests",
+     "output": "tests-fail",
+     "to": "implement-to-tests",
+     "max": 3
+    },
+    {
+     "from": "review-loop",
+     "output": "needs-development",
+     "to": "implement-to-tests",
+     "max": 3
+    },
+    {
+     "from": "mr-ci",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    },
+    {
+     "from": "hardware-test",
+     "output": "code-changed",
+     "to": "cheap-checks",
+     "max": 3
+    }
    ]
   }
  }

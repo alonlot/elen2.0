@@ -4,8 +4,10 @@
 // same files). In memory, the data is:
 //   default_profile  the profile that do-ticket uses when the human names none
 //   skill_dirs       more folders to look for skills in
-//   stages           {id: {name, icon, description, skill, skill_path, gate, instructions, source}}
-//   profiles         {id: {name, description, stages: [stage id, ...], notes, source}}   (the order of the flow)
+//   stages           {id: {name, icon, description, skill, skill_path, gate, instructions, outputs, source}}
+//   profiles         {id: {name, description, stages: [stage id, ...], routes, notes, source}}   (the order of the flow)
+//   outputs          of a stage: [{id, name, description}], for example "Needs development"
+//   routes           of a profile: [{from, output, to, max}], where each output goes in this flow
 //   source           only for items from a marketplace: {server, type, name, version, stage}
 //
 // Before the folder exists, the app reads the old flows.json, else the default flows.
@@ -81,16 +83,19 @@ export function normalize(raw) {
             skill_path: text(st.skill_path, 1000),
             gate: st.gate === true,
             instructions: text(st.instructions, 8000),
+            outputs: Files.cleanOutputs(st.outputs),
         }, st.source);
     }
     const profiles = {};
     for (const [id, pr] of Object.entries(raw.profiles ?? {})) {
         if (!ID_RE.test(id) || !pr || typeof pr !== 'object')
             continue;
+        const order = (Array.isArray(pr.stages) ? pr.stages : []).filter(s => Object.hasOwn(stages, s)).slice(0, MAX_STAGES);
         profiles[id] = withSource({
             name: text(pr.name, 80) || id,
             description: text(pr.description, 300),
-            stages: (Array.isArray(pr.stages) ? pr.stages : []).filter(s => Object.hasOwn(stages, s)).slice(0, MAX_STAGES),
+            stages: order,
+            routes: Files.cleanRoutes(pr.routes, order, stages),
             notes: text(pr.notes, 8000),
         }, pr.source);
     }
@@ -139,6 +144,15 @@ export function guessIcon(...texts) {
             return hit[1];
     }
     return 'sparkle';
+}
+
+// Where an output goes, as text. name(n): the name of step n.
+export function goesText(o, name) {
+    if (o.kind === 'back')
+        return `back to ${o.n}. ${name(o.n)}, max ${o.max} times`;
+    if (o.kind === 'skip')
+        return `skip to ${o.n}. ${name(o.n)}`;
+    return o.kind === 'human' ? 'stop for you' : 'next stage';
 }
 
 export class FlowStore {
@@ -287,6 +301,9 @@ export class FlowStore {
             this._dirty = true;
             return;
         }
+        // A route goes away with its stage, its output or its target.
+        for (const p of Object.values(this.data.profiles))
+            p.routes = Files.cleanRoutes(p.routes, p.stages, this.data.stages);
         const files = Files.renderFiles(this.data);
         if (!this.folderExists) {
             Files.createFolder(this._dir, files);
@@ -342,12 +359,12 @@ export class FlowStore {
         return this.data.profiles[id] ?? null;
     }
 
-    // extra: {description, source, id (the wanted ID; another ID when it is taken)}
+    // extra: {description, routes, source, id (the wanted ID; another ID when it is taken)}
     addProfile(name = 'New flow', stages = [], extra = {}) {
         const taken = new Set(this.profileIds());
         const id = extra.id && ID_RE.test(extra.id) && !taken.has(extra.id) ? extra.id : makeId(extra.id || name, taken);
         this.data.profiles[id] = withSource({name: text(name, 80) || id, description: text(extra.description, 300),
-            stages: stages.filter(s => this.stage(s)).slice(0, MAX_STAGES), notes: ''}, extra.source);
+            stages: stages.filter(s => this.stage(s)).slice(0, MAX_STAGES), routes: extra.routes ?? [], notes: ''}, extra.source);
         if (!this.data.default_profile)
             this.data.default_profile = id;
         this.save();
@@ -356,7 +373,7 @@ export class FlowStore {
 
     duplicateProfile(id) {
         const p = this.profile(id);
-        return p ? this.addProfile(`${p.name} copy`, [...p.stages]) : null;
+        return p ? this.addProfile(`${p.name} copy`, [...p.stages], {routes: p.routes.map(r => ({...r}))}) : null;
     }
 
     deleteProfile(id) {
@@ -380,6 +397,8 @@ export class FlowStore {
             p.description = fields.description.trim().slice(0, 300);
         if (Array.isArray(fields.stages))
             p.stages = fields.stages.filter(s => this.stage(s)).slice(0, MAX_STAGES);
+        if (Array.isArray(fields.routes))
+            p.routes = fields.routes;
         if (fields.source !== undefined) {
             delete p.source;
             withSource(p, fields.source);
@@ -425,6 +444,52 @@ export class FlowStore {
         this.save();
     }
 
+    // ---- routes: where the outputs of a stage go in one profile ----
+    // The outputs of the stage at `index`: [{id, name, description, to, max, kind, n, over}]
+    // (kind, n and over: see routeTarget in flowfiles.js). hasRoute = false: not selected yet.
+    outputsAt(profileId, index) {
+        const p = this.profile(profileId);
+        const sid = p.stages[index];
+        return this.stage(sid).outputs.map(o => {
+            const r = p.routes.find(x => x.from === sid && x.output === o.id);
+            const to = r?.to ?? 'next';
+            return {...o, to, max: r?.max ?? Files.DEFAULT_ROUTE_MAX, hasRoute: !!r,
+                ...Files.routeTarget(p.stages, this.data.stages, index, to)};
+        });
+    }
+
+    // The targets that an output of the stage at `index` can have: [{to, label}].
+    // index = the number of stages: for a stage that is not in the profile yet.
+    // `current` is always in the list. A route that skips a human gate is not.
+    routeChoices(profileId, index, current = 'next') {
+        const {stages} = this.profile(profileId);
+        const out = [{to: 'next', label: '→ Next stage'}, {to: 'human', label: '■ Stop for me'}];
+        for (const to of new Set(stages)) {
+            const t = Files.routeTarget(stages, this.data.stages, index, to);
+            const name = this.stage(to).name;
+            if (t.kind === 'back')
+                out.push({to, label: t.n === index + 1 ? `↻ ${t.n}. ${name}, again` : `↩ ${t.n}. ${name}`});
+            else if (t.kind === 'skip')
+                out.push({to, label: `↪ ${t.n}. ${name}`});
+            else if (to === current)
+                out.push({to, label: `→ ${stages.indexOf(to) + 1}. ${name}`});
+        }
+        return out;
+    }
+
+    // fields: {to, max}
+    setRoute(profileId, stageId, output, fields) {
+        const p = this.profile(profileId);
+        if (!p)
+            return;
+        const old = p.routes.find(x => x.from === stageId && x.output === output);
+        if (old)
+            Object.assign(old, fields);
+        else
+            p.routes.push({from: stageId, output, to: 'next', max: Files.DEFAULT_ROUTE_MAX, ...fields});
+        this.save();
+    }
+
     // ---- stages ----
     stageIds() {
         return Object.keys(this.data.stages);
@@ -435,7 +500,8 @@ export class FlowStore {
     }
 
     // Create (id = null) or change a stage. Returns its ID. wantedId: the ID for a new
-    // stage (another ID when it is taken). A change keeps the source when fields has none.
+    // stage (another ID when it is taken). A change keeps the source and the outputs when
+    // fields has none.
     saveStage(id, fields, wantedId = '') {
         const name = text(fields.name, 80);
         if (!name)
@@ -453,6 +519,7 @@ export class FlowStore {
             skill_path: text(fields.skill_path, 1000),
             gate: fields.gate === true,
             instructions: text(fields.instructions, 8000),
+            outputs: Files.cleanOutputs(fields.outputs ?? this.data.stages[id]?.outputs),
         }, source);
         this.save();
         return id;

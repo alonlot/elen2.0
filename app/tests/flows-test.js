@@ -94,8 +94,10 @@ function spin(ms) {
     // The two writers make the same text.
     const stage = {name: 'Bench test: HIL', icon: 'chip', description: 'Run it on the bench.', skill: 'bench',
         skill_path: '/x/bench/SKILL.md', gate: true, instructions: '1. Flash.\n2. Run.',
+        outputs: [{id: 'fails', name: 'Fails: "again"', description: 'Prüfung, 日本'}],
         source: {server: 'https://m', type: 'stage', name: 'bench', version: 3}};
     const profile = {name: 'Bench', description: '', stages: ['a', 'b'], notes: 'Why: because.',
+        routes: [{from: 'b', output: 'fails', to: 'a', max: 2}],
         source: {server: 'https://m', type: 'flow', name: 'bench', version: 1}};
     const pyOut = JSON.parse(py(`print(json.dumps([tp.stage_file_text(json.loads(${JSON.stringify(JSON.stringify(stage))})),
   tp.profile_file_text(json.loads(${JSON.stringify(JSON.stringify(profile))})),
@@ -146,7 +148,10 @@ function spin(ms) {
         const mine = store.stage(id);
         eq([mine.name, mine.icon, mine.gate, mine.instructions, mine.description],
             [st.name, st.icon, st.gate, st.instructions, st.description], `same stage ${id}`);
+        eq(mine.outputs, st.outputs, `same outputs ${id}`);
     }
+    for (const [id, pr] of Object.entries(pyFlows.profiles))
+        eq(store.profile(id).routes, pr.routes, `same routes ${id}`);
     eq(store.defaultProfile, pyFlows.default_profile, 'same default profile');
 
     // An empty profile (the human is in the middle of an edit) is not a problem.
@@ -211,6 +216,74 @@ print(tp.call_tool("profile_save", {"id": "agent-flow", "name": "Agent flow", "s
     spin(500);
     ok(changes === after, 'no reload after the app\'s own write');
     store.destroy();
+}
+
+// ---- outputs and routes ----
+{
+    useHome('routes');
+    const store = new FlowStore(null);
+    const out = {id: 'needs-development', name: 'Needs development', description: 'More work.'};
+    const small = {id: 'trivial', name: 'Trivial', description: ''};
+    const pid = store.batch(() => {
+        for (const id of ['code', 'cr', 'extra', 'ship'])
+            store.saveStage(null, {name: id, instructions: 'x', outputs: id === 'cr' ? [out, small] : []}, id);
+        const p = store.addProfile('Routes', ['code', 'cr', 'extra', 'ship'], {id: 'routes'});
+        store.setRoute(p, 'cr', out.id, {to: 'code', max: 2});
+        store.setRoute(p, 'cr', small.id, {to: 'ship'});
+        return p;
+    });
+    eq(store.outputsAt(pid, 1).map(o => [o.kind, o.n, o.max]), [['back', 1, 2], ['skip', 4, 3]], 'the routes of a stage');
+    eq(store.routeChoices(pid, 1).map(c => c.to), ['next', 'human', 'code', 'cr', 'ship'], 'the targets to select');
+
+    // The server reads the same, and both find the same target and the same problems.
+    const both = (order, routes, gates = []) => {
+        const stages = Object.fromEntries(['code', 'cr', 'extra', 'ship', 'verify-tests'].map(s =>
+            [s, {gate: gates.includes(s), outputs: s === 'cr' ? [out, small] : []}]));
+        const mine = [Files.cleanRoutes(routes, order, stages), Files.routeProblems(routes, order, stages),
+            order.flatMap((_s, i) => [...order, 'next', 'human', 'ghost'].map(to => Files.routeTarget(order, stages, i, to)))];
+        const server = JSON.parse(py(`o, r, s = json.loads(${JSON.stringify(JSON.stringify([order, routes, stages]))})
+print(json.dumps([tp.clean_routes(r, o, s), tp.route_problems(r, o, s),
+  [tp.route_target(o, s, i, to) for i in range(len(o)) for to in [*o, "next", "human", "ghost"]]]))`));
+        eq(mine, server, `app and server agree on ${JSON.stringify([order, routes, gates])}`);
+        return mine;
+    };
+    const go = (to, extra = {}) => ({from: 'cr', output: 'trivial', to, ...extra});
+    both(['code', 'cr', 'extra', 'ship'], [go('ship'), go('code')]);
+    both(['code', 'cr', 'code', 'cr'], [go('code', {max: 0}), go('x'), 'bad', {from: 'code', output: 'no', to: 'cr'}]);
+    both(['code', 'cr', 'verify-tests', 'ship'], [go('ship', {max: 5})]);
+    both(['code'], 'text');
+    const [, problems] = both(['code', 'cr', 'extra', 'ship'], [go('ship')], ['extra']);
+    ok(/skips the stage extra/.test(problems[0]), 'a route cannot skip a gate');
+
+    // A gate between: the target is not in the list, and the route stops for the human.
+    store.saveStage('extra', {...store.stage('extra'), gate: true});
+    eq([store.outputsAt(pid, 1)[1].kind, store.outputsAt(pid, 1)[1].over], ['human', 'extra'], 'stops at the gate');
+    ok(!store.routeChoices(pid, 1).some(c => c.to === 'ship'), 'no choice that skips a gate');
+
+    // The order changes: the route follows its stages.
+    store.moveStage(pid, 0, 3);
+    eq(store.outputsAt(pid, 0)[0].over, 'extra', 'the target is after the stage now');
+    store.moveStage(pid, 3, 0);
+    // Another name for the output keeps the route; a copy has its own routes.
+    store.saveStage('cr', {...store.stage('cr'), outputs: [{...out, name: 'More work'}, small]});
+    eq(store.outputsAt(pid, 1)[0].kind, 'back', 'a new name keeps the route');
+    const copy = store.duplicateProfile(pid);
+    store.setRoute(copy, 'cr', out.id, {to: 'human'});
+    eq([store.profile(pid).routes[0].to, store.profile(copy).routes[0].to], ['code', 'human'], 'each flow has its own route');
+    const again = new FlowStore(null);
+    for (const id of [pid, copy])
+        eq(again.profile(id).routes, store.profile(id).routes, `the routes of ${id} are saved`);
+    ok(again.problems.length === 2 && again.problems.every(x => /skips the stage extra/.test(x)), `a problem for each flow ${again.problems}`);
+    again.destroy();
+    // A stage or an output goes away: also its routes.
+    store.saveStage('cr', {...store.stage('cr'), outputs: [out]});
+    eq(store.profile(pid).routes.length, 1, 'the route of a deleted output is gone');
+    store.deleteStage('code');
+    eq(store.profile(pid).routes, [], 'the route to a deleted stage is gone');
+    store.destroy();
+
+    const {assignLanes} = await import('../src/route-lines.js');
+    eq(assignLanes([[8, 5], [6, 5], [10, 7], [1, 2]]), [1, 0, 0, 0], 'arrows that overlap have their own line');
 }
 
 // ---- a folder with no usable profile ----

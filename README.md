@@ -35,6 +35,8 @@ Open the flow editor with `ticket-progress --flows`, the "Flows" button in the a
   a "human gate" switch (Claude stops and waits for your approval).
 - **Order.** Drag a stage by its handle to change the order. The row menu also has
   "Move up", "Move down" and "Move to top".
+- **Routing.** "If this happens, go to that stage", for example the review loop goes to
+  Implement if it needs development. See [Routing](#routing).
 - **Stage from a skill.** "Add stage", then "From skill". The app finds your skills:
   `~/.claude/skills`, the `.claude/skills` folder of each project that has a ticket, the
   plugin skills, and the folders that you add. It fills in the name, the description, the
@@ -45,6 +47,31 @@ Open the flow editor with `ticket-progress --flows`, the "Flows" button in the a
 | Drag to reorder | Stage from a skill | Choose a skill |
 | --- | --- | --- |
 | ![Drag](docs/screenshots/flows-drag.png) | ![Stage](docs/screenshots/flows-stage.png) | ![Skills](docs/screenshots/flows-skills.png) |
+
+### Routing
+
+![Routing](docs/screenshots/flows-routing.png)
+
+A stage can have cases that need another way than the next stage. The cases belong to the
+stage. Where each case goes belongs to the **flow**, so the same stage can go to different
+places in two flows.
+
+- **Add a case:** the stage menu, "Add route…", or "Routing" in the stage editor. Give it a
+  name ("Needs development") and say how Claude knows that it happened.
+- **Select where it goes:** in the row below the stage. The arrows on the right show it.
+  - ↩ an earlier stage (amber arrow): that stage starts again, and all stages after it run again.
+    "max 3×" is the limit for one ticket. After that, Claude stops and asks you.
+  - ↪ a later stage (blue arrow): the stages between are skipped. A route cannot skip a human
+    gate or the "Tests pass" stage. If the order changes later and there is one between, the
+    ticket stops and asks you.
+  - ■ stop for me (red dot), or → the next stage.
+- **In a ticket:** Claude must say which case happened when it ends the stage, or `next` for
+  none of them. The server does the route, not Claude. The ticket page shows the arrows: a
+  bright arrow was used, with the count (1/3). The panel shows the used routes.
+- Claude decides which case happened. The server enforces what comes after it, not the judgment.
+
+In the files and the MCP tools, a case is an **output** of a stage (`outputs`), and the
+profile has the `routes`. A ticket keeps the routes that it started with.
 
 ### The default flows
 
@@ -103,8 +130,8 @@ The flows are files, one for each stage and each profile, in
 ```text
 flows/
   settings.json            {"default_profile": "firmware", "skill_dirs": []}
-  stages/plan.md           front matter (name, icon, description, skill, gate) + the instructions
-  profiles/firmware.md     front matter (name, description, stages: list of stage IDs) + notes
+  stages/plan.md           front matter (name, icon, description, skill, gate, outputs) + the instructions
+  profiles/firmware.md     front matter (name, description, stages: list of stage IDs, routes) + notes
 ```
 
 The app, the MCP server, an agent and a text editor all use the same files. The app sees a
@@ -294,11 +321,11 @@ Remove: `./uninstall.sh`.
 | --- | --- |
 | `flow_get` | The stages of a flow profile (or the default profile) in order, with the skill, the SKILL.md path, the instructions and the human gates. |
 | `flow_list` | All profiles and library stages (which profiles use each stage), the icons, the installed skills and the problems in the flow files. |
-| `stage_save` | Make or change a library stage (writes `stages/<id>.md`). Refuses an ID that exists without `replace`. Finds the SKILL.md from the skill name. |
-| `profile_save` | Make or change a profile from stage IDs (writes `profiles/<id>.md`). Refuses unknown stages, and an ID that exists without `replace`. `make_default`. |
+| `stage_save` | Make or change a library stage and its `outputs` (writes `stages/<id>.md`). Refuses an ID that exists without `replace`. Finds the SKILL.md from the skill name. |
+| `profile_save` | Make or change a profile from stage IDs, and its `routes` (writes `profiles/<id>.md`). Refuses unknown stages, and an ID that exists without `replace`. `make_default`. |
 | `flow_check` | Problems (files that cannot be read, missing stages, missing SKILL.md files) and warnings (no human gate, unused stages, skills that are not installed). |
 | `ticket_start` | Start to show a ticket with a flow profile. Set the title, Jira link and branch. `reset` starts over. Links the T3 Code thread (or give `t3_thread_id`). |
-| `ticket_step` | Set a stage (by number or stage ID) to `active`, `done`, `failed`, or `waiting` (only on a human-gate stage). The stages go in order: a stage starts only when the stages before it are done. Going back to an earlier stage sets the later stages to pending again. |
+| `ticket_step` | Set a stage (by number or stage ID) to `active`, `done`, `failed`, or `waiting` (only on a human-gate stage). The stages go in order: a stage starts only when the stages before it are done. Going back to an earlier stage sets the later stages to pending again. `output` says which case of the stage happened: the server then does the route of the flow. |
 | `ticket_criteria` | The acceptance criteria and their status (`open`, `done`, `partial`, `missing`) with file:line. |
 | `ticket_review_round` | The verifier counts of one review round, and the blocking findings that stay open. |
 | `ticket_ci` | The draft MR link, the pipeline status, the CI fix pushes and the flaky jobs. |
@@ -337,7 +364,9 @@ The server enforces the order of the flow profile:
   must run again and become done before the next stage.
 - Going back to an earlier stage is permitted (for example a CI fix goes back to the cheap
   checks). The later stages become pending and must run again.
-- `ticket_finish` needs all stages done. If Claude cannot finish a stage, it must call
+- An approval counts only for the run of the stage in which you gave it. When a gate stage
+  starts again, Claude must ask again.
+- `ticket_finish` needs all stages done (or skipped by a route). If Claude cannot finish a stage, it must call
   `ticket_needs_human`.
 - With the gate hook: Claude cannot edit files or run commands while no stage is active.
   Thus all work belongs to a stage.

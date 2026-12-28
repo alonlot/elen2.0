@@ -105,9 +105,11 @@ try {
     ok((await alice.upload('skill', 'grill-me', folder.content, 'first')).version === 1, 'upload skill');
 
     const sid = a.saveStage(null, {name: 'Requirements', icon: 'requirements', skill: 'grill-me',
-        skill_path: `${skillDir}/SKILL.md`, instructions: 'Grill.'}, 'requirements');
+        skill_path: `${skillDir}/SKILL.md`, instructions: 'Grill.',
+        outputs: [{id: 'unclear', name: 'Unclear', description: 'Ask again.'}]}, 'requirements');
     const gate = a.saveStage(null, {name: 'Hand over', icon: 'flag', gate: true});
-    const pid = a.addProfile('Tiny flow', [sid, gate], {id: 'tiny_flow', description: 'Two stages'});
+    const pid = a.addProfile('Tiny flow', [sid, gate], {id: 'tiny_flow', description: 'Two stages',
+        routes: [{from: sid, output: 'unclear', to: sid, max: 5}]});
     const stageUp = await alice.upload('stage', 'requirements', M.stageContent(a, sid));
     ok(stageUp.requires.skills[0]?.name === 'grill-me', 'stage pins the skill');
     ok(!JSON.stringify(M.stageContent(a, sid)).includes(GLib.get_home_dir()) &&
@@ -119,6 +121,7 @@ try {
     // ---- bob installs the flow ----
     const b = useHome('bob');
     const bob = new M.MarketClient({url, user: 'bob'});
+    b.saveStage(null, {name: 'Mine'}, sid);   // the ID is taken: the installed stage gets another one
     let plan = await M.planInstall(bob, b, 'flow', 'tiny-flow', 1);
     ok(plan.skills.length === 1 && plan.skills[0].state === 'new', 'plan: new skill');
     let res = await M.runInstall(bob, b, plan);
@@ -134,6 +137,9 @@ try {
     ok(res.profile === 'tiny-flow' && prof.name === 'Tiny flow' && prof.stages.length === 2, 'profile added');
     ok(b.stage(prof.stages[0]).skill_path === `${bobSkill}/SKILL.md`, 'skill path set');
     ok(b.stage(prof.stages[1]).gate === true, 'gate kept');
+    ok(b.stage(prof.stages[0]).outputs[0]?.name === 'Unclear', 'outputs kept');
+    ok(prof.stages[0] !== sid && prof.routes[0]?.to === prof.stages[0] && prof.routes[0].max === 5,
+        `the routes use the local stage IDs ${JSON.stringify(prof.routes)}`);
     ok(M.installedVersion(b, bob.url, 'flow', 'tiny-flow') === 1, 'installed version flow');
     ok(M.installedVersion(b, bob.url, 'skill', 'grill-me') === 1, 'installed version skill');
     ok((await anon.item('flow', 'tiny-flow')).downloads === 1, 'install is counted');
@@ -160,7 +166,7 @@ try {
     const defaults = JSON.parse(new TextDecoder().decode(
         GLib.file_get_contents(GLib.build_filenamev([repo, 'mcp', 'default-flows.json']))[1]));
     const nProfiles = Object.keys(defaults.profiles).length, nStages = Object.keys(defaults.stages).length;
-    ok(b.profileIds().length === nProfiles + 1 && b.stageIds().length === nStages + 2,
+    ok(b.profileIds().length === nProfiles + 1 && b.stageIds().length === nStages + 3,
         `no new copies (${b.profileIds().length} profiles, ${b.stageIds().length} stages)`);
     ok(b.stage(b.profile('tiny-flow').stages[1]).description === 'Done.', 'stage updated');
     ok(read(`${bobSkill}/SKILL.md`).includes('short questions'), 'skill updated');

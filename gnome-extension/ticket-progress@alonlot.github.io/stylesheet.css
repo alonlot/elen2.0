@@ -93,6 +93,11 @@
 .tp-step.pending .tp-step-name { color: rgba(255, 255, 255, 0.5); }
 .tp-step-name { font-size: 10pt; }
 .tp-step.active .tp-step-name { font-weight: bold; }
+.tp-step.skipped .tp-step-name { color: rgba(255, 255, 255, 0.4); text-decoration: line-through; }
+.tp-step-output { font-size: 9pt; padding: 0 8px 3px 36px; color: rgba(255, 255, 255, 0.6); }
+.tp-step-output.back { color: #ffb840; }
+.tp-step-output.skip { color: #4a9eff; }
+.tp-step-output.human { color: #ff545c; }
 .tp-step-note { font-size: 9pt; color: rgba(255, 255, 255, 0.55); }
 .tp-tag {
   font-size: 7pt; font-weight: bold; padding: 1px 5px; border-radius: 4px;

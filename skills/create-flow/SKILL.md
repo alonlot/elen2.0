@@ -29,6 +29,8 @@ know:
 - Where a human must approve (gates). Always before an action that cannot be undone or
   that other people see: a merge, a release, a flash to shared hardware, a message to a
   customer.
+- The routing: in which stages can something happen that needs another stage than the next
+  one (a review that needs development, a failed bench test), and where it goes in this flow.
 - The skills to use. Use only skills in the `skills` list of `flow_list`. If a necessary
   skill is not installed, say so. Do not invent a skill name.
 - The profile ID and name, and if it must be the default profile.
@@ -52,6 +54,9 @@ and ask. If they do not agree, make a new stage with a new ID.
 - Keep the instructions short: a maximum of about 30 lines. Put long procedures in a skill.
 - Put a `gate: true` stage where the human must see the result before the next stage.
   A profile with no gate is permitted, but say so to the human.
+- Put each "if X, go back to stage Y" in `outputs`, not only in the instructions: an ID, a
+  short name, and when it happens. In the instructions, say "end the stage with the output
+  <id>". Do not name the target there: each profile has its own.
 - Choose an icon from the `icons` list that shows the work (`chip` for hardware,
   `test` for tests, `review` for reviews, `person` for human approval).
 
@@ -59,12 +64,14 @@ and ask. If they do not agree, make a new stage with a new ID.
 1. `stage_save` for each new or changed stage. Use `replace: true` only after the human
    agreed. Do not give `skill_path`: the server finds it from the skill name and tells you
    if it does not find it.
-2. `profile_save` with the stage IDs in order. `make_default: true` only if the human asked.
+2. `profile_save` with the stage IDs in order and `routes`: for each output, `to` is a stage ID
+   of the flow, `human` or `next`, and `max` is the limit for going back (default 3). A route
+   cannot skip a human gate. `make_default: true` only if the human asked.
    `replace: true` only after the human agreed.
 3. `flow_check`. Fix all `problems`. Tell the human about the `warnings`.
 
 ## 6. Tell the human
-- The profile ID, the stages in order, and which stages are gates.
+- The profile ID, the stages in order, which stages are gates, and where each output goes.
 - The files that you wrote (the tool results give the paths).
 - How to use it: `/do-ticket <TICKET-ID> profile <profile-id>`.
 - They can change the order or the details in the app: `ticket-progress --flows`.

@@ -11,6 +11,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Soup from 'gi://Soup?version=3.0';
 
+import {cleanOutputs} from './flowfiles.js';
 import {MAX_STAGES} from './flows.js';
 import {frontMatter} from './skills.js';
 
@@ -397,8 +398,12 @@ function sameSource(src, server, type, name, stage = undefined) {
 }
 
 export function stageFields(st) {
-    return {name: st.name, icon: st.icon, description: st.description ?? '', skill: st.skill ?? '',
+    const out = {name: st.name, icon: st.icon, description: st.description ?? '', skill: st.skill ?? '',
         gate: st.gate === true, instructions: st.instructions ?? ''};
+    // Only when there are some: an old server does not know them.
+    if (st.outputs?.length)
+        out.outputs = cleanOutputs(st.outputs);
+    return out;
 }
 
 // The version of an item that is installed here, else null.
@@ -448,6 +453,13 @@ export async function planInstall(client, store, type, name, version) {
     return plan;
 }
 
+// The routes of a flow with the IDs that its stages got here.
+function localRoutes(content, ids) {
+    const local = new Map(content.stages.map((s, i) => [s.id, ids[i]]));
+    return (Array.isArray(content.profile.routes) ? content.profile.routes : [])
+        .map(r => ({...r, from: local.get(r?.from), to: local.get(r?.to) ?? r?.to}));
+}
+
 // Do the plan. replaceConflicts: also replace skills that are not from this marketplace
 // (the old folder goes to the backups). Returns {profile, stage, skillPaths, kept}.
 export async function runInstall(client, store, plan, {replaceConflicts = false} = {}) {
@@ -469,7 +481,7 @@ export async function runInstall(client, store, plan, {replaceConflicts = false}
     const content = plan.main.content;
     // Look for the installed copy again: the flows can have changed after the plan.
     if (plan.type === 'stage') {
-        const fields = {...stageFields(content.stage), skill_path: skillPaths.get(content.stage.skill) ?? '', source: src};
+        const fields = {outputs: [], ...stageFields(content.stage), skill_path: skillPaths.get(content.stage.skill) ?? '', source: src};
         const existing = store.stageIds().find(s => sameSource(store.stage(s).source, plan.server, 'stage', plan.name));
         out.stage = store.saveStage(existing ?? null, fields, plan.name);
     } else if (plan.type === 'flow') {
@@ -477,11 +489,11 @@ export async function runInstall(client, store, plan, {replaceConflicts = false}
             const ids = content.stages.map(s => {
                 const existing = store.stageIds().find(id =>
                     sameSource(store.stage(id).source, plan.server, 'flow', plan.name, s.id));
-                return store.saveStage(existing ?? null, {...stageFields(s),
+                return store.saveStage(existing ?? null, {outputs: [], ...stageFields(s),
                     skill_path: skillPaths.get(s.skill) ?? '', source: {...src, stage: s.id}}, s.id);
             });
             const fields = {name: content.profile.name, description: content.profile.description ?? '',
-                stages: ids, source: src};
+                stages: ids, routes: localRoutes(content, ids), source: src};
             const existing = store.profileIds().find(p => sameSource(store.profile(p).source, plan.server, 'flow', plan.name));
             if (existing) {
                 store.updateProfile(existing, fields);
@@ -509,7 +521,7 @@ export function stageContent(store, stageId) {
 
 export function flowContent(store, profileId) {
     const p = store.profile(profileId);
-    return {profile: {name: p.name, description: p.description},
+    return {profile: {name: p.name, description: p.description, ...(p.routes.length ? {routes: p.routes} : {})},
         stages: p.stages.map(id => ({id, ...stageFields(store.stage(id))}))};
 }
 

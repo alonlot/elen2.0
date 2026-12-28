@@ -7,13 +7,95 @@
 //   <folder>/profiles/<id>.md          front matter (stages: list of IDs) + notes
 //
 // The front matter is a small part of YAML: "key: value", quoted text, true/false,
-// [a, b] lists, "- item" lists, ">" and "|" text blocks, and {JSON} for "source".
+// [a, b] lists, "- item" lists, ">" and "|" text blocks, and {JSON} for "source",
+// for each output of a stage and for each route of a profile.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 export const ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-export const STAGE_KEYS = ['name', 'icon', 'description', 'skill', 'skill_path', 'gate', 'source'];
-export const PROFILE_KEYS = ['name', 'description', 'stages', 'source'];
+export const STAGE_KEYS = ['name', 'icon', 'description', 'skill', 'skill_path', 'gate', 'outputs', 'source'];
+export const PROFILE_KEYS = ['name', 'description', 'stages', 'routes', 'source'];
+
+export const MAX_OUTPUTS = 8;
+export const DEFAULT_ROUTE_MAX = 3;
+export const MAX_ROUTE_MAX = 20;
+const VERIFY_STAGE = 'verify-tests';   // the server test run: a route cannot skip it
+
+const isObject = x => !!x && typeof x === 'object' && !Array.isArray(x);
+const cut = (x, limit) => (typeof x === 'string' ? x.trim().slice(0, limit) : '');
+
+// The valid outputs of a stage: [{id, name, description}]. An output is a result that needs
+// another way than "go on", for example "Needs development".
+export function cleanOutputs(list) {
+    const out = [];
+    for (const o of Array.isArray(list) ? list : []) {
+        if (!isObject(o) || typeof o.id !== 'string' || !ID_RE.test(o.id))
+            continue;
+        const name = cut(o.name, 60);
+        if (name && o.id !== 'next' && !out.some(x => x.id === o.id))
+            out.push({id: o.id, name, description: cut(o.description, 300)});
+    }
+    return out.slice(0, MAX_OUTPUTS);
+}
+
+// The valid routes of a profile: [{from, output, to, max}]. to: a stage ID, "next" or "human".
+export function cleanRoutes(list, order, stages) {
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+        if (!isObject(x) || !order.includes(x.from) ||
+            !cleanOutputs(stages[x.from].outputs).some(o => o.id === x.output) ||
+            !(x.to === 'next' || x.to === 'human' || order.includes(x.to)) ||
+            out.some(y => y.from === x.from && y.output === x.output))
+            continue;
+        const good = Number.isInteger(x.max) && x.max >= 1 && x.max <= MAX_ROUTE_MAX;
+        out.push({from: x.from, output: x.output, to: x.to, max: good ? x.max : DEFAULT_ROUTE_MAX});
+    }
+    return out;
+}
+
+// What a route does for the stage at `index` (from 0): {kind, n, over}.
+//   kind  next | human | back (also the same stage again) | skip      n: the step number (from 1)
+// A route cannot skip a human gate or the server test run: it stops for the human, and
+// `over` is the ID of that stage.
+export function routeTarget(order, stages, index, to) {
+    if (!order.includes(to) || to === 'next' || to === 'human')
+        return {kind: to === 'human' ? 'human' : 'next', n: null, over: ''};
+    const before = order.lastIndexOf(to, index);
+    if (before >= 0)
+        return {kind: 'back', n: before + 1, over: ''};
+    const target = order.indexOf(to);
+    if (target === index + 1)
+        return {kind: 'next', n: null, over: ''};
+    const over = order.slice(index + 1, target).find(s => stages[s].gate === true || s === VERIFY_STAGE);
+    return over ? {kind: 'human', n: null, over} : {kind: 'skip', n: target + 1, over: ''};
+}
+
+export function routeProblems(list, order, stages) {
+    if (list === undefined || list === null)
+        return [];
+    if (!Array.isArray(list))
+        return ["'routes' must be a list"];
+    const out = [];
+    const good = cleanRoutes(list, order, stages);
+    for (const x of list) {
+        if (!isObject(x) || !['from', 'output', 'to'].every(k => typeof x[k] === 'string')) {
+            out.push('each route must be {"from": stage ID, "output": output ID, "to": stage ID, "next" or "human"}');
+            continue;
+        }
+        const name = `route ${x.from} / ${x.output} -> ${x.to}`;
+        const kept = good.find(y => y.from === x.from && y.output === x.output);
+        if (kept?.to !== x.to) {
+            out.push(`${name}: the stage or the output is not in this flow, or the route is there two times (it is ignored)`);
+            continue;
+        }
+        if ('max' in x && x.max !== kept.max)
+            out.push(`${name}: 'max' must be from 1 to ${MAX_ROUTE_MAX} (it is ${DEFAULT_ROUTE_MAX} now)`);
+        const over = order.map((s, i) => (s === x.from ? routeTarget(order, stages, i, x.to).over : '')).find(Boolean);
+        if (over)
+            out.push(`${name}: it skips the stage ${over}, which must not be skipped (it stops for the human)`);
+    }
+    return out;
+}
 
 const PLAIN_RE = /^[A-Za-z_/~][A-Za-z0-9 _./~()+,;'!?&=-]*$/;
 const SPECIAL = new Set(['true', 'false', 'yes', 'no', 'null', '~', 'on', 'off']);
@@ -155,6 +237,8 @@ export function stageFileText(st) {
     if (st.skill_path)
         front.push(['skill_path', st.skill_path]);
     front.push(['gate', st.gate === true]);
+    if (st.outputs?.length)
+        front.push(['outputs', st.outputs]);
     if (st.source)
         front.push(['source', st.source]);
     return fmWrite(front, st.instructions ?? '');
@@ -162,6 +246,8 @@ export function stageFileText(st) {
 
 export function profileFileText(pr) {
     const front = [['name', pr.name], ['description', pr.description ?? ''], ['stages', [...pr.stages]]];
+    if (pr.routes?.length)
+        front.push(['routes', pr.routes]);
     if (pr.source)
         front.push(['source', pr.source]);
     return fmWrite(front, pr.notes ?? '');
@@ -266,6 +352,10 @@ export function readFolder(folder, isIcon = () => true) {
                 problems.push(`${rel}: 'gate' must be true or false`);
             if (front.icon && !isIcon(front.icon))
                 problems.push(`${rel}: unknown icon ${JSON.stringify(front.icon)} (the app shows 'sparkle')`);
+            const outs = front.outputs ?? null;
+            if (outs !== null && (!Array.isArray(outs) || cleanOutputs(outs).length !== outs.length))
+                problems.push(`${rel}: each of the 'outputs' (max ${MAX_OUTPUTS}) must be ` +
+                    '{"id": an ID, "name": text}, with different IDs (a bad one is ignored)');
             raw.stages[id] = {...front, instructions: body};
         } else {
             let order = front.stages;
@@ -280,6 +370,8 @@ export function readFolder(folder, isIcon = () => true) {
         const missing = pr.stages.filter(s => !Object.hasOwn(raw.stages, s));
         if (missing.length)
             problems.push(`profiles/${id}.md: no stage file for ${missing.join(', ')}`);
+        const order = pr.stages.filter(s => Object.hasOwn(raw.stages, s));
+        problems.push(...routeProblems(pr.routes, order, raw.stages).map(p => `profiles/${id}.md: ${p}`));
     }
     if (raw.default_profile && !Object.hasOwn(raw.profiles, raw.default_profile))
         problems.push(`settings.json: there is no profile ${JSON.stringify(raw.default_profile)}`);

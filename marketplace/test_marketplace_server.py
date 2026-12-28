@@ -229,6 +229,27 @@ class ValidationTest(ServerTest):
                                       {"path": "img.png", "base64": base64.b64encode(b"\x89PNG\0").decode()}])
         self.assertEqual(status, 201, out)
 
+    def test_outputs_and_routes(self):
+        tok = self.register("alice")
+        out = {"id": "needs-development", "name": "Needs development", "description": "More work."}
+        route = {"from": "cr", "output": "needs-development", "to": "code", "max": 2}
+        stages = [{"id": "code", "name": "Code"}, {"id": "cr", "name": "CR", "outputs": [out]}]
+
+        def put(routes, st=stages):
+            return self.call("PUT", "/items/flow/f", {"content": {"profile": {"name": "F", "routes": routes},
+                                                                  "stages": st}}, tok)
+        self.assertEqual(put([route])[0], 201)
+        content = json.loads(self.call("GET", "/items/flow/f")[1]["latest"]["content_json"])
+        self.assertEqual(content["profile"]["routes"], [route])
+        self.assertEqual(content["stages"][1]["outputs"], [out])
+        self.assertNotIn("outputs", content["stages"][0])  # the SHA-256 of old items stays the same
+        for bad in ("x", ["x"], [{**route, "to": "ghost"}], [{**route, "from": "code"}], [{**route, "max": 0}],
+                    [{**route, "max": True}], [route, route]):
+            self.assertEqual(put(bad)[0], 400, bad)
+        for bad in ("x", ["x"], [out, out], [{**out, "id": "next"}], [{**out, "id": "A b"}], [{"id": "a"}],
+                    [{"id": f"o{i}", "name": "x"} for i in range(9)]):
+            self.assertEqual(put([], [{"id": "cr", "name": "CR", "outputs": bad}])[0], 400, bad)
+
     def test_stage_and_flow_rules(self):
         tok = self.register("alice")
         bad = [{"stage": {"icon": "x"}},                                   # no name

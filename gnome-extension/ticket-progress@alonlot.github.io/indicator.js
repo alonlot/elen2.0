@@ -13,7 +13,7 @@ import {STATUS_HEX} from './icon-data.js';
 import {gicon, icon, pulse, spin, stopAnimation} from './icons.js';
 import {
     CRITERION_ICON, LOG_ICON, STATUS_TEXT, ago, attentionKey, int, liveIcon, pickTicket,
-    statusIconName, statusOf, stepIconName, stepStatus, steps, str, t3Thread,
+    statusIconName, statusOf, stepIconName, settledCount, stepOutputs, stepStatus, steps, str, t3Thread,
 } from './model.js';
 
 const CHIP_TEXT_HEX = '#10131a';
@@ -77,7 +77,7 @@ class Ring extends St.DrawingArea {
         for (let i = 0; i < n; i++) {
             const state = this._steps[i] ?? 'pending';
             const [red, green, blue] = rgb(STATUS_HEX[state]);
-            cr.setSourceRGBA(red, green, blue, state === 'pending' ? 0.35 : 1);
+            cr.setSourceRGBA(red, green, blue, ['pending', 'skipped'].includes(state) ? 0.35 : 1);
             const start = -Math.PI / 2 + (i * 2 * Math.PI) / n + gap / 2;
             cr.arc(cx, cy, r * 0.84, start, start + (2 * Math.PI) / n - gap);
             cr.stroke();
@@ -169,7 +169,7 @@ class TicketIndicator extends PanelMenu.Button {
             this._panelLabel.text = 'No ticket';
         } else {
             const list = steps(shown);
-            const done = list.filter(s => s.status === 'done').length;
+            const done = settledCount(shown);
             status = statusOf(shown);
             this._ring.update(list);
             let text = `${str(shown.id)}  ${done}/${list.length}`;
@@ -403,6 +403,9 @@ class TicketIndicator extends PanelMenu.Button {
                 this._animate(badge, spin);
             line.add_child(badge);
             box.add_child(line);
+            // Only the ways that this ticket went. The app shows all of them.
+            for (const o of stepOutputs(ticket, step).filter(x => x.count > 0))
+                box.add_child(label(o.text, `tp-step-output ${o.kind}`));
         }
         return box;
     }
