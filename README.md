@@ -25,6 +25,9 @@ A Jarvis-like personal assistant for Ubuntu 24.04 (GNOME 46, Wayland).
 - **Separate models** for the brain, vision, the rule checker and speech to text. Each one has
   a free-text model name and a custom URL. Change them in the settings window (gear button in
   the chat, with presets) or with `elen set brain.model llama3.1:70b`.
+- **MCP everywhere**: the brain reaches every tool through the Model Context Protocol. Add any open
+  source MCP server in the config. See [docs/MCP.md](docs/MCP.md).
+- **Proactive agent**: reminders, scheduled tasks and a regular background check. See below.
 - **Plugins** give Elen tools: mail (any IMAP/SMTP server), calendar (CalDAV / ICS), contacts,
   memory, desktop control, and full PC control through `claude -p`. Adding your own plugin is
   one Python file. See [docs/PLUGINS.md](docs/PLUGINS.md).
@@ -45,7 +48,8 @@ A Jarvis-like personal assistant for Ubuntu 24.04 (GNOME 46, Wayland).
  │ settings window              │            │ guard: approval, recipients, rules       │
  └──────────────────────────────┘            │     │ approved                           │
                                               │     ▼                                    │
-                                              │ plugins: mail, calendar, contacts,       │
+                                              │ MCP ──► external MCP servers             │
+                                              │  └► plugins: mail, calendar, contacts,   │
                                               │   memory, screen, system,                │
                                               │   claude_code ──► `claude -p` task       │
                                               └──────────────────────────────────────────┘
@@ -132,6 +136,40 @@ but a stronger model makes far fewer mistakes.
   Elen gives a short briefing on screen (calendar, important mail, things to remember).
 - **Quiet hours** (default 22:00 to 07:00): notices are shown but not spoken.
 - Plugins can add their own notices with a `watch()` method (see docs/PLUGINS.md).
+
+## Proactive agent: Elen works while you do not ask
+
+| Say | What happens |
+|-----|--------------|
+| "Remind me at 17:00 to call Dana" | A **reminder**: shown and spoken word for word, without the LLM. |
+| "Every weekday at 17:00, sum up my unread mail" | A **task**: the brain does it in the background and reports. |
+| "Tell me when the bank writes" | A task that looks every few minutes, reports once, then deletes itself. |
+| "Show my scheduled tasks", "cancel the bank one" | List and cancel. |
+
+**Heartbeat.** Once an hour, when you are logged in and outside quiet hours, the brain looks at your
+goals and speaks only if something needs you. Set your own goals:
+
+```toml
+[plugins.agent]
+heartbeat_minutes = 60        # 0 = off
+goals = ["Warn me when two meetings overlap.", "Tell me about mail that needs an answer today."]
+max_reports_per_day = 6
+
+[agent_brain]                 # optional: a cheaper or local model for background work
+model = "qwen2.5:7b"
+```
+
+**It can only read.** A background run gets only `read` tools, and the code refuses all others. It
+cannot send, change or run anything. If an action would help, Elen proposes it; you answer in the
+chat, and the normal approval follows. It does not take screenshots by itself.
+
+**Cost and privacy.** Each heartbeat is one or more model calls, and it reads your calendar and mail.
+With a cloud brain, that data goes to the provider about 15 times a day. Use a local
+`[agent_brain]`, or set `heartbeat_minutes = 0`. Without mail, calendar, an MCP server or goals, the
+heartbeat does not run.
+
+A time that passed while the computer was off is done at the next start. A small local model can miss
+things or report noise; the reminders do not depend on the model.
 
 ## Wake word: "Hey Ellen"
 
@@ -296,7 +334,6 @@ For a quick test of the extension in a nested shell on GNOME 46:
 
 ## Known limits
 
-- No wake word yet ("Hey Elen"). Voice starts with the shortcut or the mic button.
 - Google Calendar is read only (through its secret ICS address). Write access needs CalDAV
   (Nextcloud, iCloud, Fastmail and others).
 - There is no phone/call plugin yet. Any plugin that marks its number argument in

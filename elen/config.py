@@ -9,14 +9,9 @@ from __future__ import annotations
 import copy
 import os
 import shutil
-import sys
+import tomllib
 from pathlib import Path
 from typing import Any
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 
 def config_dir() -> Path:
@@ -54,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
     # Empty provider = use the [brain] settings (fields set here override them).
     "vision": {"provider": ""},
     "checker": {"provider": ""},
+    "agent_brain": {"provider": ""},  # background runs of the proactive agent
     "stt": {
         "provider": "openai",
         "model": "whisper-1",
@@ -113,8 +109,19 @@ DEFAULTS: dict[str, Any] = {
         "rule_check_replies": True,
         "overrides": {},
     },
+    # External MCP servers: [mcp.servers.<name>], see elen/mcp_hub.py.
+    "mcp": {"timeout": 120, "servers": {}},
     "plugins": {
         "paths": [],
+        "agent": {
+            "enabled": True,
+            "heartbeat_minutes": 60,
+            "goals": [],
+            "max_reports_per_day": 6,
+            "exclude": ["ui", "screen"],
+            "max_steps": 8,
+            "timeout": 600,
+        },
         "system": {"enabled": True},
         "screen": {"enabled": True},
         "memory": {

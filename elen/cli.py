@@ -69,6 +69,7 @@ def attach_terminal(core: Elen) -> None:
 async def chat() -> None:
     core = Elen()
     await core.start()
+    await core.mcp.wait_ready()
     attach_terminal(core)
     print(f"{CYAN}ELEN 2.0{RESET} online. Plugins: {', '.join(core.plugins)}. Type /clear or /quit.")
     while True:
@@ -88,8 +89,9 @@ async def chat() -> None:
 
 
 async def ask_once(question: str) -> None:
-    core = Elen()
+    core = Elen(proactive=False)
     await core.start()
+    await core.mcp.wait_ready()
     attach_terminal(core)
     print(await core.ask(question))
     await core.stop()

@@ -3,6 +3,10 @@
 A plugin gives Elen tools. A tool is an `async` Python method with a description. The brain
 model reads the description and decides when to call it.
 
+Elen runs each plugin as an MCP server inside the daemon, so tool arguments and results must be JSON.
+You can also add a finished MCP server without any code: see [MCP.md](MCP.md). Write a plugin when you
+need visuals, `watch()` notices or trusted addresses.
+
 ## 1. Where plugins go
 
 ```

@@ -8,17 +8,12 @@ Sources:
 from __future__ import annotations
 
 import re
-import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
 from elen.config import config_dir
 from elen.plugins import Plugin, ToolResult, tool
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover
-    import tomli as tomllib
 
 
 def parse_vcf(text: str) -> list[dict[str, Any]]:

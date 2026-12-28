@@ -53,9 +53,11 @@ def main() -> None:
         from .core import Elen
 
         async def show() -> None:
-            core = Elen()
+            core = Elen(proactive=False)
             await core.start()
+            await core.mcp.wait_ready()
             print(json.dumps(core.status(), indent=2))
+            await core.stop()
 
         asyncio.run(show())
     elif cmd == "set" and len(argv) == 3:
