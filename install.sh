@@ -25,7 +25,7 @@ say "Creating Python environment in $VENV"
 mkdir -p "$PREFIX"
 python3 -m venv "$VENV"
 "$VENV/bin/pip" install -q --upgrade pip
-"$VENV/bin/pip" install -q "$REPO[calendar,wake]"
+"$VENV/bin/pip" install -q "$REPO[calendar,wake,voice]"
 
 say "Config in $CONF"
 mkdir -p "$CONF/plugins"
@@ -75,6 +75,7 @@ Shortcuts: Super+J opens the chat, Super+Shift+J starts or stops voice input,
            Super+Shift+Backspace stops Elen.
 Wake word: $VENV/bin/elen download-wake-model, then elen set wake.enabled true
            and restart. Then say "Hey Ellen".
+Voice:     $VENV/bin/elen setup-voice   (natural local voice, 350 MB)
 Logs:      journalctl --user -u elen -f
 Test:      $VENV/bin/elen chat
 MSG

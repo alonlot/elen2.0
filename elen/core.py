@@ -355,6 +355,7 @@ class Elen:
             "plugins": sorted(self.plugins),
             "plugin_errors": self.plugin_errors,
             "mcp_servers": self.mcp.status(),
+            "speech": self.speaker.error or ("on" if self.speaker.enabled else "off"),
             "wake": {"enabled": bool(self.wake and self.wake.enabled), "error": self.wake_error},
             "tools": sorted(self.tools),
         }
@@ -404,6 +405,8 @@ class Elen:
             self.set_state("thinking")
             self._speak = self._should_speak(source)
             self.speaker.begin()
+            if self._speak:
+                self.speaker.warm_up()
             try:
                 self._turn_visuals = []
                 reply, meta = await self.run_turn(text)

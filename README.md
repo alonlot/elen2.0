@@ -97,7 +97,7 @@ In the settings window (gear button in the chat header, or the Extensions app), 
 | `[vision]`  | looks at screenshots (needs an image model) | same as brain |
 | `[checker]` | checks actions and replies against your rules | same as brain |
 | `[stt]`     | speech to text                       | `openai` + `whisper-1` |
-| `[tts]`     | optional spoken replies              | off |
+| `[tts]`     | optional spoken replies              | off; `elen setup-voice` |
 
 Every model section has:
 
@@ -194,6 +194,28 @@ wake word while Elen speaks stops her speech.
 - `engine = "openwakeword"` uses neural wake-word models (for example `hey_jarvis` or one you
   train). Its current release does not install on Python 3.12, which Ubuntu 24.04 uses, so
   Vosk is the default.
+
+## A natural voice, on your computer
+
+```bash
+./install.sh                                              # once, to add the voice package
+~/.local/share/elen/venv/bin/elen setup-voice             # 350 MB; turns speech on and says hello
+systemctl --user restart elen
+```
+
+The voice is [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M): open source (Apache 2.0), no GPU,
+and no text leaves the computer. On a 4-core 2.1 GHz server CPU it makes speech about twice as fast as it
+plays, and uses about 600 MB of memory. Elen makes the next sentence while the current one plays.
+
+| Setting (`elen set tts.<name> ...`) | Use |
+|---|---|
+| `voice` | `af_heart` (default), `af_bella` (US, female), `bf_emma` (UK, female), `am_michael` (US, male), `bm_george` (UK, male) |
+| `speed` | 0.5 to 2.0 |
+| `speak_on` | `voice` = only answers to spoken questions, `always` = every reply |
+| `engine` | `kokoro`, or `command` for any other program (`spd-say`, `piper`) |
+
+Works for English, Spanish, French, Italian, Portuguese and Hindi: choose a voice of that language. It
+cannot speak Hebrew, Russian or Arabic.
 
 ## Guard rails
 

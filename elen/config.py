@@ -88,6 +88,12 @@ DEFAULTS: dict[str, Any] = {
     },
     "tts": {
         "enabled": False,
+        "engine": "command",
+        "voice": "af_heart",
+        "speed": 1.0,
+        "lang": "",
+        "model_dir": "",
+        "play_command": [],
         "command": ["spd-say", "-w", "{text}"],
         "speak_on": "voice",
         "max_chars": 400,
