@@ -122,8 +122,12 @@ class TicketIndicator extends PanelMenu.Button {
             overlay_scrollbars: true,
             x_expand: true,
         });
+        // The box that scrolls must have no padding: St leaves the padding out of the area that it
+        // draws again, and old pixels stay there (broken circles). The padding is on the inner box.
+        const scrolled = new St.BoxLayout({vertical: true, x_expand: true});
         this._content = new St.BoxLayout({vertical: true, style_class: 'tp-content', x_expand: true});
-        this._scroll.set_child(this._content);
+        scrolled.add_child(this._content);
+        this._scroll.set_child(scrolled);
         item.add_child(this._scroll);
         this.menu.addMenuItem(item);
 

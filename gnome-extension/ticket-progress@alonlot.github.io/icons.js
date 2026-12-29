@@ -30,29 +30,55 @@ export function icon(name, color, size = 16, styleClass = 'tp-icon') {
     });
 }
 
+// Clutter does not animate an actor that is not on the screen: it goes directly to the end value.
+// The popup makes its icons before it shows them, so wait until the actor is mapped.
+const waiting = new WeakMap();
+
+function cancelWait(actor) {
+    const id = waiting.get(actor);
+    if (id)
+        actor.disconnect(id);
+    waiting.delete(actor);
+}
+
+function whenMapped(actor, start) {
+    cancelWait(actor);
+    if (actor.mapped) {
+        start();
+        return;
+    }
+    waiting.set(actor, actor.connect('notify::mapped', () => {
+        if (!actor.mapped)
+            return;
+        cancelWait(actor);
+        start();
+    }));
+}
+
 // Turns forever (spinner). Use for the step that runs now.
 export function spin(actor) {
     actor.set_pivot_point(0.5, 0.5);
-    actor.ease({
-        rotation_angle_z: 360,
+    // Not ease(): it loses repeatCount for a property name with two underscores.
+    whenMapped(actor, () => actor.ease_property('rotation-angle-z', 360, {
         duration: 1100,
         mode: Clutter.AnimationMode.LINEAR,
         repeatCount: -1,
-    });
+    }));
 }
 
 // Fades out and in forever. Use when Claude needs the human.
 export function pulse(actor) {
-    actor.ease({
+    whenMapped(actor, () => actor.ease({
         opacity: 70,
         duration: 850,
         mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
         repeatCount: -1,
         autoReverse: true,
-    });
+    }));
 }
 
 export function stopAnimation(actor) {
+    cancelWait(actor);
     actor.remove_all_transitions();
     actor.opacity = 255;
     actor.rotation_angle_z = 0;
